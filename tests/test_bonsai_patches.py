@@ -40,7 +40,7 @@ def run(root, patches):
 class BonsaiPatchSeries(unittest.TestCase):
     def test_series_files_are_unified_diffs_in_order(self):
         names = sorted(p.name for p in SERIES.glob('*.patch'))
-        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch', '004-mmq-ptq-lanes.patch', '005-maxwell-planar.patch', '006-cublas-slabs.patch'])
+        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch', '004-mmq-ptq-lanes.patch', '005-maxwell-planar.patch', '006-cublas-slabs.patch', '007-maxwell-dp4a-multicol.patch'])
         for name in names:
             text = (SERIES / name).read_text()
             self.assertRegex(text, r'(?m)^diff --git a/\S+ b/\S+$', name)
