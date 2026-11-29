@@ -4,6 +4,13 @@ All notable changes to this fork are documented here.
 
 ---
 
+## [Unreleased] - 2026-11-29
+
+- **Bonsai 2.5 27B as a patch series on Ollama v0.40.18:** the Prism delta is applied to the llama.cpp that Ollama fetches (`patches/bonsai/llama/001..007`), instead of swapping the whole tree. Standard images (`BONSAI=OFF`) are unchanged; `BONSAI=ON` is supported for `cuda12-maxwell` and `cuda13-rtx` only. See [docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md](docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md).
+- **Tesla M10/M60 (cc < 6.1):** PQ2_0 / PTQ1_0 weights are repacked once into a row-planar layout and decoded with FP32 kernels (2x M60 decode 7.6 -> 9.6 tok/s for PQ2_0, 1.3 -> 5.1 for PTQ1_0; 4x M10 1.87 -> 2.84); `OLLAMA_MAXWELL_OPT=0` turns it off.
+- **All quantized models on cc < 7.0:** the dp4a emulation uses the native `VMAD` instruction (bit-identical; `qwen3.5:9b` on 2x M60 15.5 -> 16.6 tok/s).
+- **Out-of-memory on large quantized matrices:** when the F32 dequantization of a quantized weight does not fit in free VRAM, cuBLAS runs in row slabs (previously the run aborted, e.g. perplexity on 8 GiB GPUs).
+
 ## [Unreleased] — 2026-10-09
 
 - **Cleanup of rollback containers:** on N04-RTX, N11-M10 and N02-M60 all stopped Ollama containers except the latest generation (`…-pre-gh0401-…`, the v0.40.0 containers) were removed (18 + 6 + 10): earlier 0.35.1 / stock 0.35.0 / local v0.40.0 builds, the Bonsai production container and its test containers, the 12-GPU Kolibri-1 container. Images and model data were not touched; Bonsai and the Kolibri layout can be recreated from the compose files in the Git history and the images that remain on the hosts.

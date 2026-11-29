@@ -1,0 +1,49 @@
+# Bonsai 2.5 27B on Ollama v0.40.18: patch series and Maxwell (Tesla M10/M60) kernels
+
+Date: 2026-11-29. Base: Ollama v0.40.18, llama.cpp b12651. Series: `patches/bonsai/llama/001..007-*.patch`
+(applied by `scripts/patch-llama-bonsai.py`, fail closed, idempotent). Prism commit and merge base: `patches/bonsai/PROVENANCE.json`.
+
+All numbers are single runs on the hardware named; decode = 150-token greedy generation or `llama-bench tg`, prefill =
+2232-token prompt or `llama-bench pp`. KV cache Q4_0 / FA on unless stated.
+
+## What each layer does
+
+| Layer | Content | Scope |
+|---|---|---|
+| 001 types | ggml types PQ2_0 / PTQ1_0 / PQ1_0 / PQ2_0M, ftypes, quantize, loader | new types only |
+| 002 cpu | CPU dot products and dispatch | new types only |
+| 003 cuda | dequantize, get_rows, MMVQ registration | new types only |
+| 004 mmq | MMQ prefill path (cc >= 6.1), four-lane PTQ1_0 dot | new types only |
+| 005 maxwell-planar | row-planar PQ2_0 / PTQ1_0 layout and FP32 decode kernels for cc < 6.1 | new types, cc < 6.1 |
+| 006 cublas-slabs | row-slab fallback when the F32 dequantization of a quantized matrix does not fit in free VRAM | only where stock aborts with out-of-memory |
+| 007 dp4a + multicol | native `VMAD` dp4a emulation for sm_5x/sm_60 (bit-identical), PQ2_0 2-4 column kernel | all quantized models on cc < 7.0 (integer exact) |
+
+`OLLAMA_MAXWELL_OPT=0` disables the planar layout and kernels at run time.
+
+## Maxwell results (llama-bench / ollama, before -> after)
+
+| Hardware | Model | Metric | Before | After |
+|---|---|---|---|---|
+| 2x M60 | Bonsai PQ2_0 | decode | 7.6 tok/s | 9.6 tok/s |
+| 2x M60 | Bonsai PTQ1_0 | decode | 1.3 tok/s | 5.1 tok/s |
+| 4x M10 | Bonsai PQ2_0 | decode | 1.87 tok/s | 2.84 tok/s |
+| 2x M60 | qwen3.5:9b Q4_K_M (dp4a only) | decode | 15.5 tok/s | 16.6 tok/s |
+| 4x M10 | qwen3.8:27b Q4_K_M (dp4a only) | decode | 1.25 tok/s | 1.27 tok/s |
+
+Greedy output (`--temp 0`, same seed) is token-identical before and after for Bonsai PQ2_0, PTQ1_0, qwen3.5:9b and
+qwen3.8:27b. Perplexity with the planar layout equals the stock layout bit for bit (PQ2_0, 3 chunks: 4.8130).
+
+## Roofline used for the decisions
+
+Microbenchmark `microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
+Tesla M60 GPU and 74 GB/s on a Tesla M10 GPU; the planar FP32 kernel reaches 98 GB/s and 30 GB/s, the block-AoS kernel
+70 GB/s and 24 GB/s. The stock PQ2_0 kernel measured 62 GB/s in the model (nsys).
+
+## Things that did not help (kept out of the series)
+
+- L2 prefetch (the existing GB10 mechanism) in the generic MMVQ loop on cc < 6.1: slower (M10 3.92 -> 3.52 tok/s,
+  M60 15.2 -> 13.3 tok/s with `qwen3.5:9b`).
+- Mantissa decode and mixed LUT/mantissa decode for PQ2_0 on M10 in the microbenchmark: no gain over the LUT.
+- `-sm tensor` (all chips in parallel): `qwen3.5:9b` 2x M60 15.4 -> 23.3 tok/s and 4x M10 4.0 -> 5.5 tok/s, but the
+  generated tokens differ from `-sm layer`, so it is not enabled. Bonsai aborts in `ggml-backend-meta.cpp`.
+  Containers need `--shm-size` above Docker's 64 MB default for four GPUs.
