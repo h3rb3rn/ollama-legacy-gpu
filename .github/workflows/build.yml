@@ -18,7 +18,7 @@ on:
         required: false
         default: latest
       bonsai:
-        description: 'Build the pinned Prism Bonsai runtime (ON/OFF). Default follows repo variable OLLAMA_BONSAI, else OFF.'
+        description: 'Add the Prism Bonsai tensor types to the CUDA 12/13 builds (ON/OFF). Default follows repo variable OLLAMA_BONSAI, else OFF.'
         required: false
         default: ''
   repository_dispatch:
@@ -34,13 +34,15 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/ollama-legacy
-  # Bonsai pins its own llama.cpp tree and needs per-release compat work; the plain fork
-  # build (OFF) must keep working for every upstream release meanwhile.
+  # Bonsai (Prism PQ2_0/PTQ1_0 tensor types) is a patch series on Ollama's own llama.cpp (patches/bonsai/llama);
+  # the plain fork build (OFF) stays the default and keeps working for every upstream release.
   BONSAI: ${{ inputs.bonsai || vars.OLLAMA_BONSAI || 'OFF' }}
 
 jobs:
   prepare:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Releases come from the default branch. A manual dispatch from another branch is allowed only for
+    # Bonsai builds: those images carry candidate tags only and never move the `<variant>-<version>` tags.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.bonsai == 'ON')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -77,6 +79,10 @@ jobs:
         run: |
           set -euo pipefail
           BUILDS=$(python3 scripts/release-matrix.py)
+          if [ "$BONSAI" = ON ]; then
+            # Bonsai tensor types are patched into the CUDA 12/13 builds only (not K80/CUDA 11).
+            BUILDS=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["include"]=[i for i in d["include"] if i["variant"]!="cuda11-legacy"]; print(json.dumps(d))' "$BUILDS")
+          fi
           echo "builds=$BUILDS" >> "$GITHUB_OUTPUT"
           if [ -z "$OLLAMA_GPU_TEST_TARGETS" ]; then
             echo 'hardware={"include":[]}' >> "$GITHUB_OUTPUT"
@@ -131,10 +137,12 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
-            org.opencontainers.image.description=Ollama with pinned Prism Bonsai runtime; ${{ matrix.description }}
+            org.opencontainers.image.description=Ollama fork ${{ env.BONSAI == 'ON' && 'with Prism Bonsai tensor types; ' || '' }}${{ matrix.description }}
       - name: Preserve ordinary Spark2.5 on Maxwell with isolated libraries
         id: compat
-        if: matrix.variant == 'cuda12-maxwell' && env.BONSAI == 'ON'
+        # Only needed for the old Prism source-tree swap, which broke ordinary models. The patch series keeps
+        # one native backend for all models, so this overlay is opt-in (repo variable OLLAMA_SPARK_COMPAT=ON).
+        if: matrix.variant == 'cuda12-maxwell' && env.BONSAI == 'ON' && vars.OLLAMA_SPARK_COMPAT == 'ON'
         uses: docker/build-push-action@v6
         with:
           context: .

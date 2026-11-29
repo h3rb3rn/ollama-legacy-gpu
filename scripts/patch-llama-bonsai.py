@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""
+patch-llama-bonsai.py — adds the Prism PQ2_0 / PTQ1_0 weight types (Ternary-Bonsai GGUFs) to
+the llama.cpp tree that Ollama fetches, instead of swapping the whole tree for the Prism fork.
+
+Why a patch series: the Prism fork diverges from upstream (hundreds of commits each way), so
+Ollama's own compat hooks and Go runner no longer apply to it. Upstream already carries the
+Hadamard/FWHT graph integration (GGML_HINT_SRC0_IS_HADAMARD, prism.hadamard.* keys, fwht.cu)
+and the official Q2_0 type. What stock llama.cpp lacks are the Prism-private tensor types, so
+the series adds exactly those:
+
+  001-types.patch   ggml types 142/143 (+144/145), ftypes, quantize/dequantize reference code,
+                    GGUF legacy-layout hint, loader ftype names
+  002-cpu.patch     CPU dot products and type dispatch
+  003-cuda.patch    CUDA dequantize, get_rows, MMVQ dot products (generic path, no Prism-only
+                    kernel layouts), supports_op
+
+Behaviour for every other model is unchanged: the patches only add new enum values, switch
+cases and functions; nothing is enabled by default for the existing types.
+
+Usage: patch-llama-bonsai.py <ollama-source-root> [--patches DIR]
+Applied in file-name order. Idempotent: a patch that is already applied is skipped; a patch that
+neither applies nor is applied aborts with exit status 1 (fail closed).
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SOURCE_MARKER = Path("ggml") / "src" / "ggml-cuda" / "ggml-cuda.cu"
+DEFAULT_PATCHES = Path(__file__).resolve().parent.parent / "patches" / "bonsai" / "llama"
+
+
+def find_trees(root: Path):
+    out = []
+    for variant in ("cuda_v12", "cuda_v13", "cuda_v11"):
+        base = root / "build" / f"llama-server-{variant}" / "_deps" / "llama_cpp-src"
+        if (base / SOURCE_MARKER).is_file():
+            out.append(base)
+    return out
+
+
+def git_apply(tree: Path, args, patch: Path) -> int:
+    # The tree sits inside /src's own git checkout; without the ceiling git would treat it as a
+    # subdirectory of that repository and restrict the patch to it.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+    return subprocess.run(
+        ["git", "-C", str(tree), "apply", *args, str(patch)],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    ).returncode
+
+
+def apply_series(tree: Path, patches) -> bool:
+    for patch in patches:
+        if git_apply(tree, ["--reverse", "--check"], patch) == 0:
+            print(f"  already applied: {patch.name} ({tree})")
+            continue
+        if git_apply(tree, ["--check"], patch) != 0:
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+            err = subprocess.run(["git", "-C", str(tree), "apply", "--check", str(patch)], env=env,
+                                 capture_output=True, text=True).stderr
+            print(f"  ERROR: {patch.name} does not apply to {tree}:\n{err}", file=sys.stderr)
+            return False
+        if git_apply(tree, [], patch) != 0:
+            print(f"  ERROR: {patch.name} failed to apply to {tree}", file=sys.stderr)
+            return False
+        print(f"  applied: {patch.name} ({tree})")
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("root", type=Path, help="Ollama source root (contains build/llama-server-cuda_v*)")
+    parser.add_argument("--patches", type=Path, default=DEFAULT_PATCHES)
+    args = parser.parse_args()
+
+    patches = sorted(args.patches.glob("[0-9][0-9][0-9]-*.patch"))
+    if not patches:
+        print(f"ERROR: no patches in {args.patches}", file=sys.stderr)
+        return 1
+    trees = find_trees(args.root.resolve())
+    if not trees:
+        print("ERROR: llama.cpp source not found in any build/llama-server-cuda_v* tree", file=sys.stderr)
+        return 1
+    return 0 if all(apply_series(t, patches) for t in trees) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

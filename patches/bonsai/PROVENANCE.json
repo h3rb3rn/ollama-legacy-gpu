@@ -1,0 +1,12 @@
+{
+  "ollama_version": "v0.40.18",
+  "llama_cpp_upstream": "b12651",
+  "prism_repository": "https://github.com/PrismML-Eng/llama.cpp",
+  "prism_release": "prism-b12232-f702476",
+  "prism_commit": "f70247610e588c7f843349f769c9a6fe7f683695",
+  "prism_merge_base": "d854d98bae598388ecea1ed84396587e5edc326d",
+  "ported": ["PQ2_0 (type 142)", "PTQ1_0 (type 143)", "PQ1_0 (type 144, types only)", "PQ2_0M (type 145, types only)"],
+  "not_ported": "Prism MMQ/MMVQ layouts, GDN/FA/norm kernel rewrites, speculative/sampling changes, Hopper kernels",
+  "model": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+  "date": "2026-11-29"
+}
