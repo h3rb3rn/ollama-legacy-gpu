@@ -1,0 +1,127 @@
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
+index bf568920b..45c92af2a 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cu
++++ b/ggml/src/ggml-cuda/maxwell-planar.cu
+@@ -266,11 +266,54 @@ static __device__ __forceinline__ float mwp_ptq_word(const uint32_t wv, const fl
+     return p;
+ }
+ 
++// x9 = 9*v on two 16-bit lanes without a 32-bit multiply
++static __device__ __forceinline__ uint32_t mwp_x9(uint32_t v) {
++    return mwp_shl(v, 3) + v;
++}
++
++// Pair decode: with x = v/256, floor(9x) = 3*d0 + d1 (d_t the base-3 digits), and frac(9x) = (9v & 0xFF)/256. A 9-entry table
++// (d0-1, d1-1) in shared memory (banks 2n, 2n+1: conflict free) turns two digits into two weights with one lookup; the fifth
++// digit uses a 3-entry table. Same 20 weights per 4-byte word and element order as mwp_ptq_word.
++static __device__ __forceinline__ float mwp_ptq_word2(const uint32_t wv, const float4 (&x4)[5], const float2 * lut2, const float * lut1) {
++    uint32_t vlo = wv & 0x00FF00FFu, vhi = (wv >> 8) & 0x00FF00FFu;
++    float p = 0.0f;
++#pragma unroll
++    for (int ps = 0; ps < 4; ps += 2) {
++        const uint32_t mlo = mwp_x9(vlo), mhi = mwp_x9(vhi);
++        const float2 w0 = *(const float2 *) ((const char *) lut2 + ((mlo >>  5) & 0x78u));   // byte 0
++        const float2 w1 = *(const float2 *) ((const char *) lut2 + ((mhi >>  5) & 0x78u));   // byte 1
++        const float2 w2 = *(const float2 *) ((const char *) lut2 + ((mlo >> 21) & 0x78u));   // byte 2
++        const float2 w3 = *(const float2 *) ((const char *) lut2 + ((mhi >> 21) & 0x78u));   // byte 3
++        p = fmaf(w0.x, x4[ps].x, p);   p = fmaf(w0.y, x4[ps + 1].x, p);
++        p = fmaf(w1.x, x4[ps].y, p);   p = fmaf(w1.y, x4[ps + 1].y, p);
++        p = fmaf(w2.x, x4[ps].z, p);   p = fmaf(w2.y, x4[ps + 1].z, p);
++        p = fmaf(w3.x, x4[ps].w, p);   p = fmaf(w3.y, x4[ps + 1].w, p);
++        vlo = mlo & 0x00FF00FFu;
++        vhi = mhi & 0x00FF00FFu;
++    }
++    const uint32_t mlo = mwp_x3(vlo), mhi = mwp_x3(vhi);
++    p = fmaf(*(const float *) ((const char *) lut1 + ((mlo >>  6) & 0xCu)), x4[4].x, p);
++    p = fmaf(*(const float *) ((const char *) lut1 + ((mhi >>  6) & 0xCu)), x4[4].y, p);
++    p = fmaf(*(const float *) ((const char *) lut1 + ((mlo >> 22) & 0xCu)), x4[4].z, p);
++    p = fmaf(*(const float *) ((const char *) lut1 + ((mhi >> 22) & 0xCu)), x4[4].w, p);
++    return p;
++}
++
+ template <int R, bool has_gate, bool has_bias>
+ __global__ void __launch_bounds__(128) k_ptq_mv(
+         const char * __restrict__ w, const char * __restrict__ wg, const float * __restrict__ x, float * __restrict__ y,
+         const float * __restrict__ bias, const float * __restrict__ gbias, const ggml_glu_op glu_op, const float glu_limit,
+         const int rows, const int K, const size_t row_bytes) {
++    __shared__ float2 lut2[9];
++    __shared__ float  lut1[4];
++    if (threadIdx.x < 9) {
++        lut2[threadIdx.x] = make_float2((float) (int) (threadIdx.x / 3) - 1.0f, (float) (int) (threadIdx.x % 3) - 1.0f);
++    }
++    if (threadIdx.x < 3) {
++        lut1[threadIdx.x] = (float) (int) threadIdx.x - 1.0f;
++    }
++    __syncthreads();
++
+     const int lane = threadIdx.x & 31;
+     const int g    = lane & 3;           // word / byte group inside the block
+     const int sub  = lane >> 2;          // block slot inside the warp step
+@@ -308,22 +351,15 @@ __global__ void __launch_bounds__(128) k_ptq_mv(
+         }
+         float4 xr[5];
+         float  xc[4];
+-        float  sx = 0.0f;
+-#pragma unroll
+-        for (int t = 0; t < 5; ++t) {
+-            sx += (xa[t].x + xa[t].y) + (xa[t].z + xa[t].w);
+-        }
+         if (g < 2) {
+ #pragma unroll
+             for (int t = 0; t < 5; ++t) {
+                 xr[t] = __ldg((const float4 *) (xb + 80 + 8 * t + 4 * g));
+-                sx += (xr[t].x + xr[t].y) + (xr[t].z + xr[t].w);
+             }
+         } else {
+ #pragma unroll
+             for (int t = 0; t < 4; ++t) {
+                 xc[t] = __ldg(xb + 120 + 2 * t + (g - 2));
+-                sx += xc[t];
+             }
+         }
+ #pragma unroll
+@@ -333,36 +369,36 @@ __global__ void __launch_bounds__(128) k_ptq_mv(
+             const float d = __half2float(__ldg((const half *) (wrow + od)));
+             float p;
+             if (g < 2) {
+-                p = mwp_ptq_word(wa, xa) + mwp_ptq_word(__ldg((const uint32_t *) (wrow + ob)), xr);
++                p = mwp_ptq_word2(wa, xa, lut2, lut1) + mwp_ptq_word2(__ldg((const uint32_t *) (wrow + ob)), xr, lut2, lut1);
+             } else {
+-                p = mwp_ptq_word(wa, xa);
++                p = mwp_ptq_word2(wa, xa, lut2, lut1);
+                 uint32_t v = __ldg((const uint8_t *) (wrow + oc));
+ #pragma unroll
+                 for (int t = 0; t < 4; ++t) {
+                     const uint32_t m = mwp_x3(v);
+                     v = m & 0xFFu;
+-                    p = fmaf(mwp_f_hi(m), xc[t], p);
++                    p = fmaf(*(const float *) ((const char *) lut1 + ((m >> 6) & 0xCu)), xc[t], p);
+                 }
+             }
+-            acc[r] = fmaf(d, fmaf(4.0f, p, -5.0f * sx), acc[r]);
++            acc[r] = fmaf(d, p, acc[r]);
+             if constexpr (has_gate) {
+                 const char * grow = gr[r];
+                 const uint32_t ga = __ldg((const uint32_t *) (grow + oa));
+                 const float e = __half2float(__ldg((const half *) (grow + od)));
+                 float q;
+                 if (g < 2) {
+-                    q = mwp_ptq_word(ga, xa) + mwp_ptq_word(__ldg((const uint32_t *) (grow + ob)), xr);
++                    q = mwp_ptq_word2(ga, xa, lut2, lut1) + mwp_ptq_word2(__ldg((const uint32_t *) (grow + ob)), xr, lut2, lut1);
+                 } else {
+-                    q = mwp_ptq_word(ga, xa);
++                    q = mwp_ptq_word2(ga, xa, lut2, lut1);
+                     uint32_t v = __ldg((const uint8_t *) (grow + oc));
+ #pragma unroll
+                     for (int t = 0; t < 4; ++t) {
+                         const uint32_t m = mwp_x3(v);
+                         v = m & 0xFFu;
+-                        q = fmaf(mwp_f_hi(m), xc[t], q);
++                        q = fmaf(*(const float *) ((const char *) lut1 + ((m >> 6) & 0xCu)), xc[t], q);
+                     }
+                 }
+-                accg[r] = fmaf(e, fmaf(4.0f, q, -5.0f * sx), accg[r]);
++                accg[r] = fmaf(e, q, accg[r]);
+             }
+         }
+     }

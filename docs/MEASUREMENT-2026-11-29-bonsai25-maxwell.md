@@ -1,6 +1,6 @@
 # Bonsai 2.5 27B on Ollama v0.40.18: patch series and Maxwell (Tesla M10/M60) kernels
 
-Date: 2026-11-29. Base: Ollama v0.40.18, llama.cpp b12651. Series: `patches/bonsai/llama/001..007-*.patch`
+Date: 2026-11-29. Base: Ollama v0.40.18, llama.cpp b12651. Series: `patches/bonsai/llama/001..008-*.patch`
 (applied by `scripts/patch-llama-bonsai.py`, fail closed, idempotent). Prism commit and merge base: `patches/bonsai/PROVENANCE.json`.
 
 All numbers are single runs on the hardware named; decode = 150-token greedy generation or `llama-bench tg`, prefill =
@@ -16,6 +16,7 @@ All numbers are single runs on the hardware named; decode = 150-token greedy gen
 | 004 mmq | MMQ prefill path (cc >= 6.1), four-lane PTQ1_0 dot | new types only |
 | 005 maxwell-planar | row-planar PQ2_0 / PTQ1_0 layout and FP32 decode kernels for cc < 6.1 | new types, cc < 6.1 |
 | 006 cublas-slabs | row-slab fallback when the F32 dequantization of a quantized matrix does not fit in free VRAM | only where stock aborts with out-of-memory |
+| 008 ptq pair tables | PTQ1_0 Maxwell decode: two base-3 digits per shared-memory lookup (PTQ1_0 2x M60 5.06 -> 5.55 tok/s) | new types, cc < 6.1 |
 | 007 dp4a + multicol | native `VMAD` dp4a emulation for sm_5x/sm_60 (bit-identical), PQ2_0 2-4 column kernel | all quantized models on cc < 7.0 (integer exact) |
 
 `OLLAMA_MAXWELL_OPT=0` disables the planar layout and kernels at run time.
@@ -25,7 +26,7 @@ All numbers are single runs on the hardware named; decode = 150-token greedy gen
 | Hardware | Model | Metric | Before | After |
 |---|---|---|---|---|
 | 2x M60 | Bonsai PQ2_0 | decode | 7.6 tok/s | 9.6 tok/s |
-| 2x M60 | Bonsai PTQ1_0 | decode | 1.3 tok/s | 5.1 tok/s |
+| 2x M60 | Bonsai PTQ1_0 | decode | 1.3 tok/s | 5.6 tok/s |
 | 4x M10 | Bonsai PQ2_0 | decode | 1.87 tok/s | 2.84 tok/s |
 | 2x M60 | qwen3.5:9b Q4_K_M (dp4a only) | decode | 15.5 tok/s | 16.6 tok/s |
 | 4x M10 | qwen3.8:27b Q4_K_M (dp4a only) | decode | 1.25 tok/s | 1.27 tok/s |
@@ -35,7 +36,7 @@ qwen3.8:27b. Perplexity with the planar layout equals the stock layout bit for b
 
 ## Roofline used for the decisions
 
-Microbenchmark `microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
+Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
 Tesla M60 GPU and 74 GB/s on a Tesla M10 GPU; the planar FP32 kernel reaches 98 GB/s and 30 GB/s, the block-AoS kernel
 70 GB/s and 24 GB/s. The stock PQ2_0 kernel measured 62 GB/s in the model (nsys).
 
