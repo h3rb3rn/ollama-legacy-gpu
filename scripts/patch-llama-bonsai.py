@@ -53,6 +53,7 @@ def git_apply(tree: Path, args, patch: Path) -> int:
 
 
 def apply_series(tree: Path, patches) -> bool:
+    applied_any = False
     for patch in patches:
         if git_apply(tree, ["--reverse", "--check"], patch) == 0:
             print(f"  already applied: {patch.name} ({tree})")
@@ -67,6 +68,15 @@ def apply_series(tree: Path, patches) -> bool:
             print(f"  ERROR: {patch.name} failed to apply to {tree}", file=sys.stderr)
             return False
         print(f"  applied: {patch.name} ({tree})")
+        applied_any = True
+    if applied_any:
+        # The series adds source files (Maxwell kernels, MMQ instances) that CMake collects with file(GLOB) while
+        # configuring. In the Docker build the tree is configured before the patches are applied, so make CMake
+        # re-configure on the next `cmake --build` by touching the files the generated build system depends on.
+        now = None
+        for cml in (tree / "CMakeLists.txt", tree / "ggml" / "CMakeLists.txt", tree / "ggml" / "src" / "ggml-cuda" / "CMakeLists.txt"):
+            if cml.is_file():
+                os.utime(cml, now)
     return True
 
 
