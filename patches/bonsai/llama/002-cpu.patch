@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cpu/arch-fallback.h b/ggml/src/ggml-cpu/arch-fallback.h
-index 4e59d0ae0..a7c35fd08 100644
+index 4e59d0ae0..10764e617 100644
 --- a/ggml/src/ggml-cpu/arch-fallback.h
 +++ b/ggml/src/ggml-cpu/arch-fallback.h
 @@ -5,6 +5,9 @@
@@ -41,7 +41,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM) || defined(_M_ARM64) || defined(_M_ARM64EC)
  // repack.cpp
  #define ggml_quantize_mat_q8_K_4x4_generic ggml_quantize_mat_q8_K_4x4
-@@ -82,15 +93,20 @@
+@@ -82,10 +93,18 @@
  #define ggml_gemv_iq4_nl_8x8_q8_0_generic ggml_gemv_iq4_nl_8x8_q8_0
  #define ggml_gemv_mxfp4_8x8_q8_0_generic ggml_gemv_mxfp4_8x8_q8_0
  #define ggml_gemv_q2_K_8x8_q8_K_generic ggml_gemv_q2_K_8x8_q8_K
@@ -52,18 +52,15 @@ index 4e59d0ae0..a7c35fd08 100644
 +#define ggml_gemm_pq2_0_4x8_q8_0_generic ggml_gemm_pq2_0_4x8_q8_0
 +
  #elif defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
++// PQ1_0 has only the generic vec_dot on x86
++#define ggml_vec_dot_pq1_0_q8_0_generic ggml_vec_dot_pq1_0_q8_0
 +// PQ2_0 4x8 Q8_K repack (Arm NEON implementation only)
 +#define ggml_gemv_pq2_0_4x8_q8_K_generic ggml_gemv_pq2_0_4x8_q8_K
 +#define ggml_gemm_pq2_0_4x8_q8_K_generic ggml_gemm_pq2_0_4x8_q8_K
  // repack.cpp
  #define ggml_quantize_mat_q8_0_4x4_generic ggml_quantize_mat_q8_0_4x4
  #define ggml_quantize_mat_q8_K_4x4_generic ggml_quantize_mat_q8_K_4x4
- #define ggml_gemv_q1_0_4x4_q8_0_generic ggml_gemv_q1_0_4x4_q8_0
--#define ggml_gemv_q1_0_4x8_q8_0_generic ggml_gemv_q1_0_4x8_q8_0
- #define ggml_gemv_q4_0_4x4_q8_0_generic ggml_gemv_q4_0_4x4_q8_0
- #define ggml_gemv_q4_0_4x8_q8_0_generic ggml_gemv_q4_0_4x8_q8_0
- #define ggml_gemv_q4_K_8x4_q8_K_generic ggml_gemv_q4_K_8x4_q8_K
-@@ -115,12 +131,23 @@
+@@ -115,12 +134,23 @@
  #define ggml_gemm_mxfp4_4x4_q8_0_generic ggml_gemm_mxfp4_4x4_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -87,7 +84,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
  #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
  #define ggml_vec_dot_tq2_0_q8_K_generic ggml_vec_dot_tq2_0_q8_K
-@@ -150,6 +177,7 @@
+@@ -150,6 +180,7 @@
  #define ggml_gemv_q8_0_4x8_q8_0_generic ggml_gemv_q8_0_4x8_q8_0
  #define ggml_gemm_q1_0_4x4_q8_0_generic ggml_gemm_q1_0_4x4_q8_0
  #define ggml_gemm_q1_0_4x8_q8_0_generic ggml_gemm_q1_0_4x8_q8_0
@@ -95,7 +92,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_gemm_q4_0_4x4_q8_0_generic ggml_gemm_q4_0_4x4_q8_0
  #define ggml_gemm_q4_0_4x8_q8_0_generic ggml_gemm_q4_0_4x8_q8_0
  #define ggml_gemm_q4_0_8x8_q8_0_generic ggml_gemm_q4_0_8x8_q8_0
-@@ -166,7 +194,14 @@
+@@ -166,7 +197,14 @@
  #define ggml_gemm_mxfp4_8x8_q8_0_generic ggml_gemm_mxfp4_8x8_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -110,7 +107,7 @@ index 4e59d0ae0..a7c35fd08 100644
  // quants.c
  #define quantize_row_q8_K_generic quantize_row_q8_K
  #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
-@@ -175,6 +210,10 @@
+@@ -175,6 +213,10 @@
  #define ggml_vec_dot_mxfp4_q8_0_generic ggml_vec_dot_mxfp4_q8_0
  #define ggml_vec_dot_nvfp4_q8_0_generic ggml_vec_dot_nvfp4_q8_0
  #define ggml_vec_dot_q1_0_q8_0_generic ggml_vec_dot_q1_0_q8_0
@@ -121,7 +118,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
  // repack.cpp
  #define ggml_quantize_mat_q8_0_4x4_generic ggml_quantize_mat_q8_0_4x4
-@@ -201,6 +240,7 @@
+@@ -201,6 +243,7 @@
  #define ggml_gemv_q8_0_4x8_q8_0_generic ggml_gemv_q8_0_4x8_q8_0
  #define ggml_gemm_q1_0_4x4_q8_0_generic ggml_gemm_q1_0_4x4_q8_0
  #define ggml_gemm_q1_0_4x8_q8_0_generic ggml_gemm_q1_0_4x8_q8_0
@@ -129,7 +126,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_gemm_q4_0_4x4_q8_0_generic ggml_gemm_q4_0_4x4_q8_0
  #define ggml_gemm_q4_0_4x8_q8_0_generic ggml_gemm_q4_0_4x8_q8_0
  #define ggml_gemm_q4_0_8x8_q8_0_generic ggml_gemm_q4_0_8x8_q8_0
-@@ -217,10 +257,21 @@
+@@ -217,10 +260,21 @@
  #define ggml_gemm_mxfp4_8x8_q8_0_generic ggml_gemm_mxfp4_8x8_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -151,7 +148,7 @@ index 4e59d0ae0..a7c35fd08 100644
  // repack.cpp
  #define ggml_quantize_mat_q8_0_4x1_generic ggml_quantize_mat_q8_0_4x1
  #define ggml_quantize_mat_q8_0_4x4_generic ggml_quantize_mat_q8_0_4x4
-@@ -246,6 +297,7 @@
+@@ -246,6 +300,7 @@
  #define ggml_gemv_q8_0_4x8_q8_0_generic ggml_gemv_q8_0_4x8_q8_0
  #define ggml_gemm_q1_0_4x4_q8_0_generic ggml_gemm_q1_0_4x4_q8_0
  #define ggml_gemm_q1_0_4x8_q8_0_generic ggml_gemm_q1_0_4x8_q8_0
@@ -159,7 +156,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_gemm_q4_0_4x4_q8_0_generic ggml_gemm_q4_0_4x4_q8_0
  #define ggml_gemm_q4_0_4x8_q8_0_generic ggml_gemm_q4_0_4x8_q8_0
  #define ggml_gemm_q2_K_8x8_q8_K_generic ggml_gemm_q2_K_8x8_q8_K
-@@ -261,10 +313,21 @@
+@@ -261,10 +316,21 @@
  #define ggml_gemm_mxfp4_8x8_q8_0_generic ggml_gemm_mxfp4_8x8_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -181,7 +178,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
  #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
  #define ggml_vec_dot_tq2_0_q8_K_generic ggml_vec_dot_tq2_0_q8_K
-@@ -299,6 +362,7 @@
+@@ -299,6 +365,7 @@
  #define ggml_gemv_q8_0_4x8_q8_0_generic ggml_gemv_q8_0_4x8_q8_0
  #define ggml_gemm_q1_0_4x4_q8_0_generic ggml_gemm_q1_0_4x4_q8_0
  #define ggml_gemm_q1_0_4x8_q8_0_generic ggml_gemm_q1_0_4x8_q8_0
@@ -189,7 +186,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_gemm_q4_0_4x8_q8_0_generic ggml_gemm_q4_0_4x8_q8_0
  #define ggml_gemm_q4_0_8x8_q8_0_generic ggml_gemm_q4_0_8x8_q8_0
  #define ggml_gemm_q2_K_8x8_q8_K_generic ggml_gemm_q2_K_8x8_q8_K
-@@ -314,7 +378,14 @@
+@@ -314,7 +381,14 @@
  #define ggml_gemm_mxfp4_8x8_q8_0_generic ggml_gemm_mxfp4_8x8_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -204,7 +201,7 @@ index 4e59d0ae0..a7c35fd08 100644
  // quants.c
  #define ggml_vec_dot_tq1_0_q8_K_generic ggml_vec_dot_tq1_0_q8_K
  #define ggml_vec_dot_tq2_0_q8_K_generic ggml_vec_dot_tq2_0_q8_K
-@@ -330,6 +401,10 @@
+@@ -330,6 +404,10 @@
  #define ggml_vec_dot_mxfp4_q8_0_generic ggml_vec_dot_mxfp4_q8_0
  #define ggml_vec_dot_nvfp4_q8_0_generic ggml_vec_dot_nvfp4_q8_0
  #define ggml_vec_dot_q1_0_q8_0_generic ggml_vec_dot_q1_0_q8_0
@@ -215,7 +212,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_vec_dot_q2_0_q8_0_generic ggml_vec_dot_q2_0_q8_0
  // repack.cpp
  #define ggml_quantize_mat_q8_0_4x4_generic ggml_quantize_mat_q8_0_4x4
-@@ -356,6 +431,7 @@
+@@ -356,6 +434,7 @@
  #define ggml_gemv_q8_0_4x8_q8_0_generic ggml_gemv_q8_0_4x8_q8_0
  #define ggml_gemm_q1_0_4x4_q8_0_generic ggml_gemm_q1_0_4x4_q8_0
  #define ggml_gemm_q1_0_4x8_q8_0_generic ggml_gemm_q1_0_4x8_q8_0
@@ -223,7 +220,7 @@ index 4e59d0ae0..a7c35fd08 100644
  #define ggml_gemm_q4_0_4x4_q8_0_generic ggml_gemm_q4_0_4x4_q8_0
  #define ggml_gemm_q4_0_4x8_q8_0_generic ggml_gemm_q4_0_4x8_q8_0
  #define ggml_gemm_q4_0_8x8_q8_0_generic ggml_gemm_q4_0_8x8_q8_0
-@@ -372,4 +448,5 @@
+@@ -372,4 +451,5 @@
  #define ggml_gemm_mxfp4_8x8_q8_0_generic ggml_gemm_mxfp4_8x8_q8_0
  #define ggml_gemm_q8_0_4x4_q8_0_generic ggml_gemm_q8_0_4x4_q8_0
  #define ggml_gemm_q8_0_4x8_q8_0_generic ggml_gemm_q8_0_4x8_q8_0
@@ -882,7 +879,7 @@ index f984f13a6..c3dfd7b6f 100644
          case GGML_TYPE_Q4_1:
          case GGML_TYPE_Q5_0:
 diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
-index 44ea9fae5..f86bd4b58 100644
+index 44ea9fae5..308e2c4aa 100644
 --- a/ggml/src/ggml-cpu/quants.c
 +++ b/ggml/src/ggml-cpu/quants.c
 @@ -27,10 +27,26 @@ void quantize_row_q1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, in
@@ -912,7 +909,7 @@ index 44ea9fae5..f86bd4b58 100644
  void quantize_row_q4_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
      quantize_row_q4_0_ref(x, y, k);
  }
-@@ -227,6 +243,122 @@ void ggml_vec_dot_q2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, c
+@@ -227,6 +243,168 @@ void ggml_vec_dot_q2_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, c
      *s = sumf;
  }
  
@@ -953,6 +950,52 @@ index 44ea9fae5..f86bd4b58 100644
 +                sumi_block += ((int)((byte >> 2) & 3) - 1) * qy[b*4 + 1];
 +                sumi_block += ((int)((byte >> 4) & 3) - 1) * qy[b*4 + 2];
 +                sumi_block += ((int)((byte >> 6) & 3) - 1) * qy[b*4 + 3];
++            }
++
++            sumi += d1 * sumi_block;
++        }
++
++        sumf += d0 * sumi;
++    }
++
++    *s = sumf;
++}
++
++// PQ1_0 x Q8_0: one 64-weight block spans two Q8_0 blocks.
++void ggml_vec_dot_pq1_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++    const int qk = QK_PQ1_0;
++    const int nb = n / qk;
++
++    assert(n % qk == 0);
++    assert(nrc == 1);
++    UNUSED(nrc);
++    UNUSED(bx);
++    UNUSED(by);
++    UNUSED(bs);
++
++    const block_pq1_0 * GGML_RESTRICT x = vx;
++    const block_q8_0  * GGML_RESTRICT y = vy;
++
++    float sumf = 0.0;
++
++    for (int i = 0; i < nb; i++) {
++        const float d0 = GGML_CPU_FP16_TO_FP32(x[i].d);
++
++        float sumi = 0.0f;
++
++        for (int k = 0; k < 2; k++) {
++            const block_q8_0 * GGML_RESTRICT yb = &y[i * 2 + k];
++            const float d1 = GGML_CPU_FP16_TO_FP32(yb->d);
++            int sumi_block = 0;
++
++            const uint8_t * GGML_RESTRICT bits = &x[i].qs[k * 4];
++            const int8_t  * GGML_RESTRICT qy   = yb->qs;
++
++            for (int b = 0; b < 4; ++b, qy += 8) {
++                const unsigned mask = bits[b];
++                for (int j = 0; j < 8; ++j) {
++                    sumi_block += ((mask >> j) & 1) ? qy[j] : -qy[j];
++                }
 +            }
 +
 +            sumi += d1 * sumi_block;
@@ -1035,7 +1078,7 @@ index 44ea9fae5..f86bd4b58 100644
  void ggml_vec_dot_q4_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
      const int qk = QK8_0;
      const int nb = n / qk;
-@@ -1385,3 +1517,79 @@ void quantize_row_iq4_xs(const float * GGML_RESTRICT x, void * GGML_RESTRICT y,
+@@ -1385,3 +1563,79 @@ void quantize_row_iq4_xs(const float * GGML_RESTRICT x, void * GGML_RESTRICT y,
      assert(k % QK_K == 0);
      quantize_iq4_xs(x, y, 1, k, NULL);
  }
