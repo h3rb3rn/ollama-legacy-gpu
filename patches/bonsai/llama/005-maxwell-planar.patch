@@ -23,7 +23,7 @@ index c6fe4a9c1..ae943b1bc 100644
  
      GGML_TENSOR_BINARY_OP_LOCALS
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 5d3f1f0f5..fb6c2f3b3 100644
+index 5d3f1f0f5..2bcdba841 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -5,6 +5,7 @@
@@ -34,13 +34,14 @@ index 5d3f1f0f5..fb6c2f3b3 100644
  #include "ggml-cuda/graph.cuh"
  #include "ggml-cuda/acc.cuh"
  #include "ggml-cuda/add-id.cuh"
-@@ -1042,6 +1043,13 @@ static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
+@@ -1042,6 +1043,14 @@ static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
      return buffer->iface.free_buffer == ggml_backend_cuda_buffer_free_buffer;
  }
  
 +// [maxwell-opt] restore the stock PQ2_0 layout before any raw access to a repacked weight tensor (see maxwell-planar.cuh)
-+static inline void ggml_cuda_mwp_expose(const ggml_tensor * t, cudaStream_t stream) {
++static inline void ggml_cuda_mwp_expose(const ggml_tensor * t, int device, cudaStream_t stream) {
 +    if (t != nullptr && ggml_cuda_mwp_is_planar(t)) {
++        ggml_cuda_set_device(device);
 +        ggml_cuda_mwp_unrepack(const_cast<ggml_tensor *>(t), stream);
 +    }
 +}
@@ -48,72 +49,68 @@ index 5d3f1f0f5..fb6c2f3b3 100644
  static void * ggml_backend_cuda_buffer_get_base(ggml_backend_buffer_t buffer) {
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
      return ctx->dev_ptr;
-@@ -1081,6 +1089,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+@@ -1080,6 +1089,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
      ggml_cuda_set_device(ctx->device);
-+    ggml_cuda_mwp_expose(tensor, cudaStreamPerThread);
      CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
- }
-@@ -1089,6 +1098,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
+@@ -1088,6 +1098,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
      ggml_cuda_set_device(ctx->device);
-+    ggml_cuda_mwp_expose(tensor, cudaStreamPerThread);
      CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
- }
-@@ -1098,6 +1108,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -1097,6 +1108,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
      ggml_cuda_set_device(ctx->device);
-+    ggml_cuda_mwp_expose(tensor, cudaStreamPerThread);
      CUDA_CHECK(cudaMemcpy2DAsync(
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
-     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
-@@ -1108,6 +1119,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -1107,6 +1119,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
      ggml_cuda_set_device(ctx->device);
-+    ggml_cuda_mwp_expose(tensor, cudaStreamPerThread);
      CUDA_CHECK(cudaMemcpy2DAsync(
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
-     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
-@@ -1117,6 +1129,9 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
+@@ -1117,6 +1130,9 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
 +    for (size_t i_pq2 = 0; i_pq2 < n_tensors; i_pq2++) {
-+        ggml_cuda_mwp_expose(tensors[i_pq2], cudaStreamPerThread);
++        ggml_cuda_mwp_expose(tensors[i_pq2], ctx->device, cudaStreamPerThread);
 +    }
  
      if (!ggml_cuda_pinned_memory_disabled() &&
              ggml_cuda_set_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
-@@ -1142,6 +1157,9 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
+@@ -1142,6 +1158,9 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
 +    for (size_t i_pq2 = 0; i_pq2 < n_tensors; i_pq2++) {
-+        ggml_cuda_mwp_expose(tensors[i_pq2], cudaStreamPerThread);
++        ggml_cuda_mwp_expose(tensors[i_pq2], ctx->device, cudaStreamPerThread);
 +    }
  
      if (!ggml_cuda_pinned_memory_disabled() &&
              ggml_cuda_get_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
-@@ -1167,6 +1185,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+@@ -1167,6 +1186,8 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
      if (ggml_backend_buffer_is_cuda(src->buffer)) {
          ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src->buffer->context;
          ggml_backend_cuda_buffer_context * dst_ctx = (ggml_backend_cuda_buffer_context *)dst->buffer->context;
-+        if (ggml_cuda_mwp_is_planar(src) || ggml_cuda_mwp_is_planar(dst)) {
-+            ggml_cuda_set_device(src_ctx->device);
-+            ggml_cuda_mwp_expose(src, cudaStreamPerThread);
-+            ggml_cuda_set_device(dst_ctx->device);
-+            ggml_cuda_mwp_expose(dst, cudaStreamPerThread);
-+        }
++        ggml_cuda_mwp_expose(src, src_ctx->device, cudaStreamPerThread);
++        ggml_cuda_mwp_expose(dst, dst_ctx->device, cudaStreamPerThread);
          // compare the backing physical devices: distinct virtual devices may share one physical GPU,
          // in which case a same-device copy (not a peer copy) is required
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
-@@ -1212,6 +1236,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
+@@ -1212,6 +1233,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
      }
  #endif
  
@@ -126,7 +123,7 @@ index 5d3f1f0f5..fb6c2f3b3 100644
      ggml_cuda_set_device(dst_ctx->device);
  
      for (size_t i = 0; i < n_tensors; i++) {
-@@ -1953,7 +1983,19 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+@@ -1953,7 +1980,19 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
      } else {
          src0_alloc.alloc(ggml_nelements(src0));
  
@@ -147,7 +144,7 @@ index 5d3f1f0f5..fb6c2f3b3 100644
              const auto convert_func = traits::convert(src0->type);
              GGML_ASSERT(convert_func != nullptr);
              convert_func(src0->data, src0_alloc.get(), ggml_nelements(src0), main_stream);
-@@ -2550,6 +2592,15 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -2550,6 +2589,15 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
          return;
      }
  
@@ -163,51 +160,39 @@ index 5d3f1f0f5..fb6c2f3b3 100644
      const int cc        = ggml_cuda_info().devices[ctx.device].cc;
      const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
  
-@@ -3198,6 +3249,10 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -3198,6 +3246,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
      ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
-+    if (ggml_cuda_mwp_is_planar(tensor)) {
-+        ggml_cuda_set_device(cuda_ctx->device);
-+        ggml_cuda_mwp_expose(tensor, cuda_ctx->stream());
-+    }
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
  
      CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
  }
-@@ -3207,6 +3262,10 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
+@@ -3207,6 +3256,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
      ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
-+    if (ggml_cuda_mwp_is_planar(tensor)) {
-+        ggml_cuda_set_device(cuda_ctx->device);
-+        ggml_cuda_mwp_expose(tensor, cuda_ctx->stream());
-+    }
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
  
      CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
  }
-@@ -3217,6 +3276,10 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
+@@ -3217,6 +3267,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
      ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
-+    if (ggml_cuda_mwp_is_planar(tensor)) {
-+        ggml_cuda_set_device(cuda_ctx->device);
-+        ggml_cuda_mwp_expose(tensor, cuda_ctx->stream());
-+    }
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
  
      CUDA_CHECK(cudaMemcpy2DAsync(
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
-@@ -3228,6 +3291,10 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
+@@ -3228,6 +3279,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
      ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
-+    if (ggml_cuda_mwp_is_planar(tensor)) {
-+        ggml_cuda_set_device(cuda_ctx->device);
-+        ggml_cuda_mwp_expose(tensor, cuda_ctx->stream());
-+    }
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
  
      CUDA_CHECK(cudaMemcpy2DAsync(
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
-@@ -3245,6 +3312,10 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -3245,6 +3297,10 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          return false;
      }
  
@@ -218,7 +203,7 @@ index 5d3f1f0f5..fb6c2f3b3 100644
      // device -> device copy
      ggml_backend_cuda_context * cuda_ctx_src = (ggml_backend_cuda_context *) backend_src->context;
      ggml_backend_cuda_context * cuda_ctx_dst = (ggml_backend_cuda_context *) backend_dst->context;
-@@ -5562,6 +5633,26 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -5562,6 +5618,26 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
  
      ggml_cuda_set_device(cuda_ctx->device);
  
