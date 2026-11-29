@@ -40,7 +40,7 @@ def run(root, patches):
 class BonsaiPatchSeries(unittest.TestCase):
     def test_series_files_are_unified_diffs_in_order(self):
         names = sorted(p.name for p in SERIES.glob('*.patch'))
-        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch'])
+        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch', '004-mmq-ptq-lanes.patch', '005-maxwell-planar.patch'])
         for name in names:
             text = (SERIES / name).read_text()
             self.assertRegex(text, r'(?m)^diff --git a/\S+ b/\S+$', name)
@@ -48,12 +48,16 @@ class BonsaiPatchSeries(unittest.TestCase):
             self.assertNotIn('/home/', text, name)
 
     def test_series_only_adds_for_new_types(self):
-        # The patches must not touch behaviour of existing types: no removed lines other than
-        # context rewrites of enum/table terminators.
+        # The series must not change stock behaviour: only a handful of removed lines that existed in the
+        # stock tree (enum/table terminators, one conversion hook). Lines that an earlier patch of the
+        # series itself added may be rewritten by a later layer.
+        added = set()
         removed = []
-        for patch in SERIES.glob('*.patch'):
+        for patch in sorted(SERIES.glob('*.patch')):
             for line in patch.read_text().splitlines():
-                if line.startswith('-') and not line.startswith('---'):
+                if line.startswith('+') and not line.startswith('+++'):
+                    added.add(line[1:])
+                elif line.startswith('-') and not line.startswith('---') and line[1:] not in added:
                     removed.append(line)
         self.assertLess(len(removed), 20, removed)
 
