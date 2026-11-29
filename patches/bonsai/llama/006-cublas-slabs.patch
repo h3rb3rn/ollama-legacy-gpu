@@ -1,0 +1,82 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fb6c2f3b3..e5b1c2316 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1939,6 +1939,64 @@ struct batched_mul_mat_traits<GGML_TYPE_F16> {
+     static inline auto convert_nc(ggml_type src_type) { return ggml_get_to_fp16_nc_cuda(src_type); }
+ };
+ 
++// [maxwell-opt] A quantized weight matrix is dequantized to F32 as a whole before the cuBLAS GEMM. For a large vocabulary
++// output matrix (e.g. 248320 x 5120 = 5 GB) this does not fit next to the weights on an 8 GiB GPU and aborts with an
++// out-of-memory error. When the full dequantization does not fit in the free VRAM, dequantize and multiply in row slabs
++// instead (each slab is an independent GEMM over a subset of the output rows). This path is only taken where the stock
++// code would fail, so results elsewhere are unchanged.
++static bool ggml_cuda_mul_mat_cublas_f32_slabs(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const int64_t ne00 = src0->ne[0], ne01 = src0->ne[1], ne11 = src1->ne[1];
++    if (!ggml_is_quantized(src0->type) || src0->ne[2] != 1 || src0->ne[3] != 1 || src1->ne[2] != 1 || src1->ne[3] != 1 ||
++            src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || !ggml_is_contiguously_allocated(src0) ||
++            src1->nb[0] != sizeof(float) || dst->nb[0] != sizeof(float) || src1->nb[1] % sizeof(float) != 0 || dst->nb[1] % sizeof(float) != 0) {
++        return false;
++    }
++    const size_t need = (size_t) ne00 * ne01 * sizeof(float);
++    if (need <= ((size_t) 256 << 20)) {
++        return false;
++    }
++    size_t free_b = 0, total_b = 0;
++    CUDA_CHECK(cudaMemGetInfo(&free_b, &total_b));
++    const size_t reserve = (size_t) 192 << 20;
++    if (need + reserve <= free_b) {
++        return false;      // fits: keep the stock single-GEMM path
++    }
++    if (free_b <= 2 * reserve) {
++        return false;
++    }
++    const size_t row_bytes = (size_t) ne00 * sizeof(float);
++    int64_t slab = (int64_t) ((free_b - 2 * reserve) / 2 / row_bytes);
++    slab = std::min<int64_t>(slab, ne01);
++    if (slab > 256) {
++        slab -= slab % 128;
++    }
++    if (slab < 1) {
++        return false;
++    }
++    cudaStream_t stream = ctx.stream();
++    cublasHandle_t cublas_h = ctx.cublas_handle();
++    ggml_cuda_pool_alloc<float> buf(ctx.pool(), (size_t) slab * ne00);
++    const float alpha = 1.0f, beta = 0.0f;
++    const float * src1_d = (const float *) src1->data;
++    const int64_t ld11 = src1->nb[1] / sizeof(float);
++    const int64_t ldc  = dst->nb[1] / sizeof(float);
++    const to_fp32_cuda_t to_fp32 = ggml_cuda_mwp_is_planar(src0) ? nullptr : ggml_get_to_fp32_cuda(src0->type);
++    for (int64_t r0 = 0; r0 < ne01; r0 += slab) {
++        const int64_t n = std::min<int64_t>(slab, ne01 - r0);
++        if (to_fp32) {
++            to_fp32((const char *) src0->data + r0 * src0->nb[1], buf.get(), n * ne00, stream);
++        } else {
++            ggml_tensor sub = *src0;
++            sub.ne[1] = n;
++            sub.data  = (char *) src0->data + r0 * src0->nb[1];
++            ggml_cuda_mwp_to_f32(&sub, buf.get(), stream);
++        }
++        CUBLAS_CHECK(cublasSgemm(cublas_h, CUBLAS_OP_T, CUBLAS_OP_N, n, ne11, ne00, &alpha, buf.get(), ne00,
++                src1_d, ld11, &beta, (float *) dst->data + r0, ldc));
++    }
++    return true;
++}
++
+ template<ggml_type compute_type>
+ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     using traits = batched_mul_mat_traits<compute_type>;
+@@ -1950,6 +2008,12 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+ 
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
++    if constexpr (compute_type == GGML_TYPE_F32) {
++        if (src0->type != GGML_TYPE_F32 && ggml_cuda_mul_mat_cublas_f32_slabs(ctx, src0, src1, dst)) {
++            return;
++        }
++    }
++
+     const int64_t ldc = nb1 / sizeof(float);
+     const int64_t ne_dst = ggml_nelements(dst);
+     cudaStream_t main_stream = ctx.stream();
