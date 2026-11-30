@@ -195,3 +195,16 @@ Raw `llama-bench` on the same three GPUs (layer split, flash attention, q4_0 KV,
 Not like for like: `llama-bench` has no API overhead and does not allocate the 262144-token context the Ollama runs use, so its prefill
 is higher. Decode is the comparable number: the fork is at 97 % of Prism on qwen3.6:35b and 4 % above it on qwen3.8:27b.
 A like-for-like prefill comparison needs the fork's own `llama-bench` built for sm_86, which was not done.
+
+## Layer 014: planar-transposed activations for PTQ1_0 one-column decode (Turing, Ampere)
+
+New header `mmvq-ptq1_0-pt.cuh`, hooked into `ggml_cuda_mul_mat_vec_q` ahead of the Q8_1 quantization: for PTQ1_0, one column, plain 2D,
+cc 7.5 up to (not including) 8.9, the activation is quantized into a planar-transposed layout (eight 16-byte planes plus one
+plane of `(d, exact int sum)` pairs, same bytes per row as `block_q8_1`) and a dedicated kernel with a mixed-sign `dp4a` and the
+digit bias folded into one subtraction per 32-block reads it. Kernel design follows PrismML's planar kernel (the single column
+case only). `GGML_CUDA_PTQ1_PT=0` switches it off. No other type and no other compute capability is touched.
+
+RTX 2060 (sm_75), `llama-bench` PTQ1_0 q4_0 KV: tg128 25.80 -> 29.26 tok/s (+13 %; Prism 30.87, now 95 %), pp512 unchanged
+(382.7 / 379.6). Perplexity at prefill 11.9484 both ways; at one token per batch (decode path, `-b 1 -ub 1`, 24 chunks of 64)
+4.8007 -> 4.8029 (+0.05 %, gate 0.5 %). The float summation order differs from the generic kernel, so greedy text is not
+bit-identical (a near-tie flips at byte 299 of a 120-token sample); this only concerns the new PTQ1_0 type, which stock Ollama cannot run.
