@@ -80,7 +80,9 @@ SASS comparison of `libggml-cuda.so`, stock build (`BONSAI=OFF`) vs `BONSAI=ON`,
 No stock function disappears. The 860 `mul_mat_q` kernels differ in one immediate only (`0x418` -> `0x434`): the instructions are the abort stub for unsupported type/arch combinations
 (`GGML_ABORT`, `BPT.TRAP`) and the immediate is the `__LINE__` embedded in its message (patch 004 adds 28 lines above it in
 `mmq.cuh`). Static shared memory (0 bytes) and the constant bank (556 bytes) are identical; no behaviour changes. The 20 sm_75 functions differ in register allocation. Greedy output
-on sm_75 and sm_86 is identical (table above). ## Prefill GEMM and MTP on Maxwell (layer 009)
+on sm_75 and sm_86 is identical (table above).
+
+## Prefill GEMM and MTP on Maxwell (layer 009)
 
 Layer 009 adds a fused decode-on-load prefill GEMM for planar PQ2_0/PTQ1_0 weights (64x64 tile, 4x4 per thread, FP32 FMA)
 for 2..128 columns; larger batches stay on cuBLAS, where the one-time F32 dequantization is amortised. `GGML_CUDA_MWP_GEMM=0`
