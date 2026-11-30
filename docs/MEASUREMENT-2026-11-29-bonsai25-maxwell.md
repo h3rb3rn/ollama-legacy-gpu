@@ -170,8 +170,9 @@ The remaining PTQ1_0 gap is Prism's SoA activation layout (see above). For model
 
 ## Final comparison, 3-GPU RTX cluster (2x RTX 3060 + 1x RTX 2060), 2026-11-30
 
-Configuration of the production instance on N04 (batch 512, flash attention, q4_0 KV, context 262144, `SCHED_SPREAD`), run in test
-containers on the same three GPUs. Decode 150 tokens, prefill 2232-token prompt, greedy.
+Environment of the production instance on N04 (batch 512, flash attention, q4_0 KV, `SCHED_SPREAD`), run in test containers on the
+same three GPUs. Every request of `bench.py` sets `num_ctx` 8192, which overrides the 262144 of the environment: these runs used an
+8192-token context. Decode 150 tokens, prefill 2232-token prompt, greedy.
 
 | Model | Stock Ollama v0.40.18 (decode / prefill, load) | Fork (decode / prefill, load) |
 |---|---|---|
@@ -192,9 +193,15 @@ Raw `llama-bench` on the same three GPUs (layer split, flash attention, q4_0 KV,
 | qwen3.6:35b Q4_K_M | 1715 / 58.7 tok/s | 937 / 56.9 tok/s |
 | qwen3.8:27b Q4_K_M | 711 / 16.7 tok/s | 440 / 17.4 tok/s |
 
-Not like for like: `llama-bench` has no API overhead and does not allocate the 262144-token context the Ollama runs use, so its prefill
-is higher. Decode is the comparable number: the fork is at 97 % of Prism on qwen3.6:35b and 4 % above it on qwen3.8:27b.
-A like-for-like prefill comparison needs the fork's own `llama-bench` built for sm_86, which was not done.
+Same method for the fork (`llama-bench` of the layer 014 build, sm_75/sm_86), same three GPUs:
+
+| Model | Fork (prefill / decode) | Prism (prefill / decode) | Fork vs Prism |
+|---|---|---|---|
+| qwen3.6:35b Q4_K_M | 2419 / 63.7 tok/s | 1715 / 58.7 tok/s | +41 % / +8.6 % |
+| qwen3.8:27b Q4_K_M | 768 / 16.5 tok/s | 711 / 16.7 tok/s | +8 % / -1 % |
+
+The kernels are therefore on par or ahead of Prism on these models. The lower numbers through Ollama (table above) are a property of
+the Ollama runner, see the next section. The earlier line "fork at 97 % of Prism" compared Ollama API figures with `llama-bench` figures and is superseded.
 
 ## Layer 014: planar-transposed activations for PTQ1_0 one-column decode (Turing, Ampere)
 
@@ -208,3 +215,27 @@ RTX 2060 (sm_75), `llama-bench` PTQ1_0 q4_0 KV: tg128 25.80 -> 29.26 tok/s (+13 
 (382.7 / 379.6). Perplexity at prefill 11.9484 both ways; at one token per batch (decode path, `-b 1 -ub 1`, 24 chunks of 64)
 4.8007 -> 4.8029 (+0.05 %, gate 0.5 %). The float summation order differs from the generic kernel, so greedy text is not
 bit-identical (a near-tie flips at byte 299 of a 120-token sample); this only concerns the new PTQ1_0 type, which stock Ollama cannot run.
+
+### Why the Ollama runner prefills slower than `llama-bench` (qwen3.6:35b, two RTX 3060)
+
+The Ollama runner (`llama-server`) put the model on the two RTX 3060 only (10.5 + 9.7 GiB) and left the RTX 2060 empty at an 8192
+context; `llama-bench` on the same two GPUs with `-b 1024 -ub 1024` gives 2220 tok/s prefill and 67.5 tok/s decode, the runner 1131 and 56.9.
+Driving `llama-server` directly with Ollama's arguments (pp = second request, 2220-token prompt):
+
+| Variant | Prefill tok/s |
+|---|---|
+| Ollama's arguments (with `--mmproj`, verbosity 4) | 718 |
+| without `--mmproj` | 855 |
+| additionally verbosity 4 removed | 856 (no effect) |
+| `--cache-ram 0` | 854 (no effect) |
+| `--ctx-checkpoints 1`, `4`, or a larger `--checkpoint-min-step` | 855 (no effect) |
+| `--ctx-checkpoints 0` | 1290 (+51 %) |
+
+Context checkpoints cost about a third of the prefill of a hybrid (recurrent) model whatever their number, the vision projector about
+10 %. They are also what lets a multi-turn conversation reuse the cached prefix, so the default stays. Both can be set per instance
+without a code change: `LLAMA_ARG_CTX_CHECKPOINTS=0` (single-shot prompts, benchmark-style load) and dropping `--mmproj` (text-only models).
+Stock Ollama has the same runner behaviour (605 tok/s in the cluster table).
+
+### Layer 014 on the RTX 3060 (sm_86)
+
+`llama-bench` PTQ1_0 q4_0 KV: tg128 27.76 -> 35.73 tok/s (+29 %), Prism 36.43 (98 %); pp512 477.7, Prism 512.5 (93 %).
