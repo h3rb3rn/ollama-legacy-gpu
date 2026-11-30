@@ -122,6 +122,10 @@ Layer 010 (one warp per row for one column) gains 4 % (16.2 -> 16.9 tok/s) and l
 Pool end to end (4x M60, `bonsai25-test6`, layers 001-009): Bonsai PQ2_0 decode 10.35, prefill 39.6 tok/s (before layer 009:
 10.37 / 32.7); Qwen3.8:27b 5.88 / 27.4 (unchanged).
 
+Image `bonsai25-test7` (layers 001-011) on one RTX 2060: PQ2_0 pp512 459.7 / tg128 21.8, PTQ1_0 pp512 398.5 / tg128 19.3 tok/s;
+greedy output (120 tokens) is byte-identical to the previous libraries for both quantizations. Pool (4x M60): Bonsai PQ2_0
+decode 10.36 / prefill 39.6 tok/s.
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
