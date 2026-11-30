@@ -67,6 +67,7 @@ gives byte-identical text:
 | qwen3.8:27b Q4_K_M | 4x M10 | identical |
 | qwen3.5:9b Q4_K_M, ~130-token prompt (MMQ path) | RTX 2060 (sm_75) | identical |
 | qwen3.5:9b Q4_K_M, ~130-token prompt (MMQ path) | RTX 3060 (sm_86) | identical |
+| qwen3.6:35b (hybrid MoE with NextN head) | 2x RTX 2060 (sm_75) | identical |
 
 SASS comparison of `libggml-cuda.so`, stock build (`BONSAI=OFF`) vs `BONSAI=ON`, same flags and architectures
 (per-function hash, `cuobjdump -sass`):
@@ -115,7 +116,7 @@ same GPU, `llama-bench -fa 1 -ctk q4_0 -ctv q4_0 -p 512 -n 128 -r 2`, tok/s:
 | PTQ1_0 | fork | 388.9 (+4 %) | 16.2 (52 %) |
 
 Prefill is on par or better (the fork's MMQ path). PQ2_0 decode is within 6 %. PTQ1_0 decode on cc >= 6.1 is the open gap:
-Prism reaches 192 GB/s (57 % of 336 GB/s) with its planar-transposed activation layout (`mmvq-ptq1_0.cuh`, y_soa path in
+Layer 010 (one warp per row for one column) gains only 4 % (16.2 -> 16.9 tok/s); the kernels run at 40-50 % of the bandwidth (nsys: 277 us gate/up, 116 us down per layer), so the rest needs Prism's activation layout. Prism reaches 192 GB/s (57 % of 336 GB/s) with its planar-transposed activation layout (`mmvq-ptq1_0.cuh`, y_soa path in
 `mmvq.cu`/`quantize.cu`), the fork 101 GB/s (30 %). Tesla M10/M60 are not affected (planar FP32 kernel).
 
 Pool end to end (4x M60, `bonsai25-test6`, layers 001-009): Bonsai PQ2_0 decode 10.35, prefill 39.6 tok/s (before layer 009:
