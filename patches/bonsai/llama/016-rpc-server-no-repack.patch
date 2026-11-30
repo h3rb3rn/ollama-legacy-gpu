@@ -1,0 +1,26 @@
+diff --git a/tools/rpc/rpc-server.cpp b/tools/rpc/rpc-server.cpp
+index 8aeb15d..bf2b68f 100644
+--- a/tools/rpc/rpc-server.cpp
++++ b/tools/rpc/rpc-server.cpp
+@@ -10,6 +10,7 @@
+ #endif
+ #include <algorithm>
+ #include <clocale>
++#include <cstdlib>
+ #include <filesystem>
+ #include <regex>
+ #include <stdio.h>
+@@ -197,6 +198,13 @@ static std::vector<ggml_backend_dev_t> get_devices(const rpc_server_params & par
+ int main(int argc, char * argv[]) {
+     std::setlocale(LC_NUMERIC, "C");
+ 
++    // [maxwell-opt] The in-place row-planar relayout of PQ2_0 weights on sm_5x marks a weight with tensor->extra. The RPC
++    // graph deserialization builds new tensor objects for every graph, so the mark would be lost and the relayout would run
++    // again on weights that are already planar. A worker never repacks; OLLAMA_MAXWELL_OPT=1 in the environment overrides this.
++    if (std::getenv("OLLAMA_MAXWELL_OPT") == nullptr) {
++        setenv("OLLAMA_MAXWELL_OPT", "0", 1);
++    }
++
+     ggml_backend_load_all();
+ 
+     rpc_server_params params;
