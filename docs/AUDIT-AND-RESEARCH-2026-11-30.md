@@ -1,0 +1,160 @@
+# Audit of the fork and literature review (2026-11-30)
+
+Scope: every change, dead end and finding of the fork since the start of the performance campaign (Ollama v0.34 to v0.40.18, Bonsai 2.5 port,
+Maxwell kernels), the claims that turned out wrong, and an evaluation of published techniques that could still raise performance.
+Sources for the ledger are `PERFORMANCE-OPTIMIZATION-LOG.md`, `docs/FORK-VS-STOCK.md`, `docs/TUNING.md`, `CHANGELOG.md`,
+`docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md`, the git history of both repositories and the measurements of this session.
+Literature entries were found by web search and judged from abstracts and summaries; papers were not reproduced.
+
+## 1. Ledger of changes
+
+Status: **adopted** (default on), **opt-in** (switch, default off), **rejected** (tried, removed), **dead end** (cannot be done here).
+
+### 1.1 Platform and operations (Ollama fork, September to November)
+
+| Change | Status | Evidence / insight |
+|---|---|---|
+| Native CUBINs for CC 5.0 to 9.0 in one image | adopted | stock builds Maxwell only as PTX (JIT on first start); no JIT delay |
+| Per-tier Flash Attention (`patch-ollama-fa.py`) | adopted | FA correct on Maxwell for single GPU (compute buffer 140 to 494 MiB instead of GiB); multi-GPU MoE failures were VMM peer mapping (below) and host RAM, not FA |
+| VMM peer access limited to 8 devices | adopted | CUDA allows 8 peers per mapping; 12 GPUs failed with `peer mapping resources exhausted` |
+| Tier fitting, greedy fill (`OLLAMA_FORCE_GPU_LAYERS`) | opt-in | optimal for single-stream latency (see 3.5); as a static env var it breaks large models (qwen3.8:27b OOM) |
+| Dynamic GPU pool selection | adopted | small model on the fast pool, large model on all GPUs |
+| Input layer (token embedding) in VRAM, nextn slot always counted in the fit | adopted | avoids 41/42 layers with an idle GPU |
+| `LLAMA_PIPELINE_PARALLEL=0` | adopted on Maxwell pools | stock allocates fourfold host input buffers |
+| CUDA graphs on legacy GPUs | opt-in | `GGML_CUDA_GRAPHS_LEGACY=1`; not re-measured this session |
+| MTP draft denylist (`OLLAMA_DRAFT_NUM_PREDICT=0`) | adopted | racecheck found 256 hazards in cuBLAS `sgemm_32x32x32_NT_vec` (closed source, memcheck clean); cannot be fixed in the fork |
+| `LLAMA_ARG_MMPROJ_OFFLOAD=false` on small GPUs | adopted | vision tower (5.4 GiB) otherwise pushed qwen3.5:4b to 0/34 layers |
+| CLIP-margin patch | rejected | misdiagnosis, reverted |
+| `ngram-simple` speculative decoding | dead end (see 3.2) | no gain on M60 with 12-token n-gram window |
+| `--load-mode mlock` | rejected | no difference with enough RAM; N11-M10 has 15.5 GiB and thrashes |
+| NUMA / ECC tuning | moot, later corrected | one NUMA node; ECC was in fact on for the N04 M60 (turned off with a reboot on 2026-11-30, 8192 MiB per chip) |
+| `OLLAMA_MAX_BATCH_SIZE` patch | fixed | had silently not applied for a while; fail-closed anchors now |
+| Batch 512 (N04 all, N02 pool) | adopted | qwen3.8:27b prefill 27.5 to 49.0 tok/s on the 4x M60 pool, decode unchanged |
+| `OLLAMA_SCHED_SPREAD=false` | rejected | no effect on placement, llama.cpp fit spreads over all visible devices |
+| Kolibri-1 architecture, `jev` decision type, `tojson` fix, NCCL guards | adopted | model support, no performance role |
+| Rebase on v0.40.x, immutable candidate images, digest pinning, GitHub pipeline | adopted | every build tagged with its Ollama version |
+| Fork image on RTX/GTX crashed every model (2026-09-16) | fixed later | cuda13-rtx variant; RTX instances run the GitHub image |
+| Prefix-affinity router, quality gate, RPC pool | separate branch `feat/rpc-pool` | not in the main image; no `rpc-server` in the GitHub image |
+
+### 1.2 Bonsai 2.5 port and Maxwell kernels (November)
+
+| Layer | Content | Result |
+|---|---|---|
+| 001 to 003 | PQ2_0 / PTQ1_0 types, CPU and CUDA support on llama.cpp b12651 | Bonsai loads in Ollama; stock cannot |
+| 004 | MMQ prefill path, PTQ1_0 four-lane vec_dot | cc >= 6.1 prefill |
+| 005 | row-planar relayout + FP32 decode kernels (sm_5x) | PQ2_0 decode on 2x M60 7.6 to 9.6 tok/s at the time |
+| 006 | cuBLAS row-slab fallback | the 248320x5120 output layer dequantized to 5 GiB F32 and OOM'd on 8 GiB cards |
+| 007 | VMAD `dp4a` emulation, PQ2_0 multi-column kernel | cheaper integer dot on sm_5x, MTP verify cheaper |
+| 008 | PTQ1_0 pair tables | decode ALU cut |
+| 009 | fused prefill GEMM (`k_mwp_gemm`), ne11 2..128 | Bonsai prefill on the 4x M60 pool 29 to 39.6 tok/s (batch 64; +22 % from the SWAR decode); initial version was slower (per-element decode) |
+| 010 to 012 | PTQ1_0 geometry: one warp, balanced vec_dot, four rows per block | RTX 2060 PTQ1_0 decode 16.2 to 25.9 tok/s; rows 2/4/8 = 24.25/25.8/22.6 |
+| 013 | two rows per MMVQ block for cc < 6.1 (all quantized types) | qwen3.5:9b 1x M10 4.35 to 5.42, 2x M60 16.28 to 17.53, bit-identical |
+| 014 | PTQ1_0 planar-transposed activations, one column, cc 7.5 to < 8.9 | RTX 2060 25.8 to 29.3, RTX 3060 27.8 to 35.7 tok/s (Prism 30.9 / 36.4) |
+| 015 | PTQ1_0 decodes through the generic path on cc < 6.1 (planar opt-in) | M60 5.68 to 8.17, M10 0.22 to 2.56 tok/s; output and perplexity identical |
+
+Dead ends and rejected experiments (kept out of the series):
+
+| Experiment | Outcome |
+|---|---|
+| L2 prefetch in the generic MMVQ loop on cc < 6.1 | slower (M10 3.92 to 3.52, M60 15.2 to 13.3) |
+| Mantissa decode / mixed LUT-mantissa decode for PQ2_0 on M10 | no gain over the LUT |
+| `-sm tensor` | 2x M60 15.4 to 23.3 tok/s but different tokens than `-sm layer`; Bonsai aborts in `ggml-backend-meta.cpp`; needs `--shm-size` for 4 GPUs |
+| MTP on Maxwell for Bonsai | no longer crashes (FP32 kernels avoid the cuBLAS race), but draft 1 gives +6 % only, stays off |
+| Two warps per row (nwarps 2) for PTQ1_0 | slower than one |
+| PT activation layout with emulated `dp4a` on cc < 6.1 (this session) | 6.7 +/- 3.1 tok/s on M60 against 8.17 generic, no gain; stays behind `GGML_CUDA_PTQ1_PT_MAXWELL=1` |
+| Draft-model speculation (qwen3.5:0.8b for Bonsai PTQ1_0 on RTX 2060, this session) | acceptance about 60 %, but 1.3 to 2.1 tok/s against 11 to 21: the recurrent state must be restored and replayed after every rejection |
+| `ngram-mod` (this session) | never drafted in 200 tokens (default minimum 48), no effect |
+
+### 1.3 Claims that were wrong or incomplete (corrected)
+
+1. **"PrismML's activation layout is a large port."** The SoA layout is only used on Ada and newer. On Turing and Ampere Prism uses the planar-transposed
+   layout with a self-contained kernel; it is ported as layer 014. The gap had been mis-scoped.
+2. **"Planar FP32 decode kernels are faster on Maxwell."** True when layer 005 was written; layers 010 to 013 improved the generic path so much that for PTQ1_0
+   the planar decode is now 31 % (M60) and 91 % (M10) slower, for PQ2_0 on 2x M60 on par (10.48 vs 10.87). Only the planar prefill GEMM still wins (pp64 +38 %).
+   Layer 015 acts on this; PQ2_0 keeps the planar layout because the GEMM needs it.
+3. **"Ollama runs used a 262144 context."** `bench.py` sets `num_ctx` 8192 per request, which overrides the environment. Corrected in the measurement document.
+4. **"Stock prefills qwen3.8:27b at 23.9 tok/s."** An artefact of the batch and fit variables of my test containers. With identical, minimal environments stock reaches 394 tok/s (fork 440 in the first run, fair rerun below).
+5. **"Phase 7: speculative decoding does not fit bandwidth-bound GPUs."** The reasoning was backwards: a bandwidth-bound decode is the case where verifying k tokens costs about as much as one. The negative result stands for `ngram-simple` on those prompts, not for speculation in general (see 3.2).
+6. **"Fork at 97 % of Prism."** Compared Ollama API numbers with `llama-bench` numbers; superseded by the like-for-like table.
+7. **Layer 014 changes greedy output.** The summation order differs from the generic kernel; perplexity in the decode path moves by 0.05 %. Only PTQ1_0 on Turing/Ampere is affected.
+
+### 1.4 Insights worth keeping
+
+* Decode is bandwidth-bound on every GPU of the fleet; the Maxwell roofline (M60 127 GB/s read ceiling, M10 chip 74 GB/s) was reached to 77 % (M60) and 41 % (M10) by the best kernels.
+* The Ollama runner (`llama-server`) loses a third of the prefill of hybrid models to context checkpoints and about 10 % to the vision projector; raw kernels are on par or ahead of Prism (like-for-like table in the measurement document).
+* Stock Ollama and the fork equal each other on models both can run (qwen3.5:9b decode 35.41 vs 35.44); the fork wins on load time (309 s vs 119 s for qwen3.6:35b), prefill (+28 %) and decode (+8.6 %) through placement and batch settings.
+* Placement decides more than kernels on the heterogeneous cluster: the stock runner and the fork pick different GPU shares (stock 7.3/6.7/6.4 GiB, fork 3.3/8.6/8.3 GiB on qwen3.6:35b).
+
+## 2. Literature evaluated
+
+Verdicts use: **apply** (worth building now), **prototype** (worth a measured experiment), **track** (needs engine work first), **skip** (does not fit this stack).
+
+| Technique | Source | What it does | Fit for this stack | Verdict |
+|---|---|---|---|---|
+| Activation-side lookup tables for low-bit GEMV (T-MAC, bitnet.cpp TL1/TL2, LUT-GEMM) | [T-MAC](https://arxiv.org/abs/2407.00088), [bitnet.cpp](https://arxiv.org/html/2502.11880v1), [LUT-GEMM](https://arxiv.org/abs/2206.09557), [LUT Tensor Core](https://www.microsoft.com/en-us/research/publication/lut-tensor-core-lookup-table-enables-efficient-low-bit-llm-inference-acceleration/) | precompute partial sums of activations per weight bit pattern, replace multiply-add by lookup-add | M10 decode is ALU/LDS-bound (30 of 74 GB/s); PQ2_0/PTQ1_0 are exactly the formats these papers target; GPU version stores tables in shared memory | **prototype** in the microbenchmark (`scripts/microbench`) |
+| Contextual / activation sparsity (TEAL) | [TEAL](https://arxiv.org/abs/2408.14690) | zero small activations, skip the matching weight channels; 1.5x at 40 % sparsity on Llama | needs column-wise weight access; ggml rows are row-major with 128-weight blocks; lossy and calibrated per model | **track** (opt-in, quality gate) |
+| Speculative decoding with hybrid / recurrent targets | [SpecLA](https://arxiv.org/pdf/2607.16673), [TreeWY](https://arxiv.org/pdf/2608.20961), [HybridSpec](https://arxiv.org/pdf/2611.04055), [Multi-Future Drafting](https://arxiv.org/pdf/2611.13017), [ReplaySSM](https://tridao.me/blog/2026/replayssm/) | verify draft tokens read-only and commit only the accepted path instead of snapshotting state per token | explains the measured collapse (1.3 to 2.1 tok/s); qwen3.5/3.6/3.8 are Gated DeltaNet hybrids; this is the largest unrealised decode lever | **track**: needs a rollback-free verification in the GDN kernel |
+| EAGLE-3 and trained draft heads | [EAGLE-3](https://arxiv.org/html/2503.01840v3) | draft head fed with multi-layer features | needs a trained head per target; the server already lists `draft-eagle3` | **skip** until a head exists for these models |
+| Lookahead / prompt lookup / SSSD | [Lookahead](https://arxiv.org/abs/2402.02057), [SSSD](https://arxiv.org/html/2411.05894v2), [prompt lookup](https://www.github.com/apoorvumang/prompt-lookup-decoding) | draft from the context without a model | no gain on our prompts; hybrid state restore applies too | **skip** (measured) |
+| Asynchronous pipelined speculation (PipeInfer) | [PipeInfer](https://arxiv.org/abs/2407.11798) | overlap draft and verify across pipeline stages, tolerate low acceptance | layer-split pools run one GPU at a time; the idea needs working speculation first | **track** |
+| Heterogeneous GPU placement (Helix, HexGen, Mélange) | [Helix](https://arxiv.org/abs/2406.01566), [HexGen](https://arxiv.org/abs/2311.11514), [Mélange](https://arxiv.org/abs/2404.14527) | place layers by max-flow / MILP over GPU speed and links; mix GPU types by cost | for one stream the optimum is to fill the fastest GPUs first, which is what greedy fill does (3.5); for several concurrent streams a balanced split would raise throughput | **apply as documentation**, **prototype** balanced split for multi-stream pools |
+| Prefill / decode disaggregation (Splitwise, DistServe, HexGen-2) | [DistServe](https://arxiv.org/html/2401.09670v3), [HexGen-2](https://arxiv.org/abs/2502.07903) | separate hardware for compute-bound prefill and bandwidth-bound decode | our fast GPUs are better at both; KV transfer over PCIe/1 GbE costs more than it saves for a single user | **skip** (prefix-affinity routing in `feat/rpc-pool` covers the multi-agent case) |
+| Chunked prefill, stall-free scheduling | [Sarathi-Serve](https://arxiv.org/abs/2403.02310) | bound prefill tokens per iteration so decodes are not stalled | instances run one slot (`NUM_PARALLEL=1`) | **skip** until concurrent slots are used |
+| KV cache compression | [KIVI](https://arxiv.org/abs/2402.02750) | 2-bit asymmetric keys/values | q4_0 KV is already in use; only a quarter of the layers of the hybrids have a KV cache | **skip** (memory, not speed) |
+| MoE expert offloading and caching | [Fiddler](https://arxiv.org/pdf/2402.07033.pdf), [MoE-Infinity](https://arxiv.org/html/2401.14361v2), [HOBBIT](https://arxiv.org/html/2411.01433v2) | CPU compute for missing experts, activation-aware caches, mixed-precision experts | relevant only for models above VRAM, e.g. `qwen3.8-flash-next:125b-a6b` (120 GB on 114 GiB VRAM); `--n-cpu-moe` exists | **track** |
+| Megakernels / whole-model kernels | [Hazy Research](https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles), [Mirage MPK](https://arxiv.org/abs/2512.22219), [FlashFormer](https://arxiv.org/html/2505.22758v1) | one persistent kernel per forward pass | launch overhead is about 5 % of a Maxwell token (5 to 8 us x 900 kernels at 100 ms), all of it already hidden by CUDA graphs where enabled | **skip** |
+| Quantized / overlapped tensor-parallel communication | [Echo](https://arxiv.org/pdf/2610.14277), [Flash Communication](https://arxiv.org/pdf/2412.04964), [PipeMax](https://arxiv.org/pdf/2605.02189) | cut all-reduce cost on PCIe | `-sm tensor` already changes tokens and aborts on Bonsai; the papers favour pipeline parallelism on PCIe boxes, which is our setup | **skip** |
+
+## 3. Experiments run for this review
+
+### 3.1 Maxwell decode: generic against planar (Bonsai 27B, q4_0 KV, `llama-bench`)
+
+| Device | Type | Planar (pp64 / tg32) | Generic (pp64 / tg32) |
+|---|---|---|---|
+| 1x M60 | PTQ1_0 | 31.1 / 5.68 | 22.2 / 8.17 |
+| 2x M60 | PTQ1_0 | 30.6 / 5.67 | 22.0 / 8.28 |
+| 2x M60 | PQ2_0 | 34.7 / 10.48 | 25.1 / 10.87 |
+| 1x M10 | PTQ1_0 | 0.72 / 0.22 (pp32 / tg16) | 2.61 / 2.39 (pp32 / tg16) |
+
+PQ2_0 does not fit one M10 chip, so no single-chip row. After layer 015 the default for PTQ1_0 is the generic column.
+A run on three M10 chips that showed 0.27 tok/s did not reproduce when repeated in isolation (2.46 tok/s) and ran at the same time as a model load on the same host; it is not used.
+
+### 3.2 Speculative decoding on Bonsai PTQ1_0, RTX 2060, `llama-server`
+
+| Mode | code / json / prose tok/s | Draft tokens accepted |
+|---|---|---|
+| none | 11.1 / 11.8 / 21.2 | n/a |
+| `draft-simple`, qwen3.5:0.8b, n-max 4 | 1.6 / 2.1 / 1.3 | 119/200, 146/172, 102/220 |
+| `ngram-mod` | no drafts generated | 0 |
+
+The baseline varies by prompt because the first request of each server start carries warm-up; the order of magnitude of the collapse is not in question.
+
+### 3.3 Why Ollama's runner prefills below `llama-bench` (qwen3.6:35b, two RTX 3060)
+
+See the measurement document: context checkpoints cost about a third (1290 against 855 tok/s without them), the vision projector about 10 %; verbosity and `--cache-ram` do nothing.
+
+### 3.4 Fair stock-against-fork run, three RTX GPUs, identical minimal environment (`bench.py`, `num_ctx` 8192)
+
+| Model | Stock decode / prefill / load | Fork decode / prefill / load |
+|---|---|---|
+| qwen3.6:35b | 49.1 / 537 tok/s / 309 s | 53.3 / 686 tok/s / 119 s |
+| qwen3.8:27b | 16.1 / 394 tok/s / 100 s | 17.0 / 344 tok/s / 227 s (single run each; repeat below) |
+
+### 3.5 Greedy fill is the latency-optimal split for one stream
+
+In a layer pipeline one token visits every GPU in turn, so its time is the sum over GPUs of (bytes on that GPU) / (bandwidth of that GPU). Moving bytes from a slower to a faster GPU
+always lowers the sum, so the minimum fills the fastest GPUs first and spills only the remainder, which is the greedy fill of the fork. A balanced split only helps when several
+independent requests keep all stages busy.
+
+## 4. Roadmap by expected value
+
+| # | Item | Expected gain | Effort | Risk to other models |
+|---|---|---|---|---|
+| 1 | Layer 015 rollout (generic PTQ1_0 decode on Maxwell) | M60 +44 %, M10 11x for PTQ1_0 | done, in build 46520594930 | none (Bonsai type, cc < 6.1) |
+| 2 | Layer 014 rollout (PT layout, Turing/Ampere) | RTX 2060 +13 %, 3060 +29 % for PTQ1_0 | done, in the same build | none (Bonsai type, cc 7.5 to < 8.9) |
+| 3 | GEMM that reads the original block layout, so prefill keeps its +38 % without the planar layout | PTQ1_0/PQ2_0 prefill on Maxwell without losing generic decode | medium | none (Bonsai types) |
+| 4 | Activation-side LUT kernel (T-MAC style) for M10 decode, microbenchmark first | 1.3 to 1.6x on M10 if LDS conflicts allow, unproven | high | none (Bonsai types) |
+| 5 | Rollback-free speculative verification for GDN hybrids | potentially 1.5 to 2x decode on all Qwen3.5/3.6/3.8 models | very high | touches every hybrid model, needs golden tests |
+| 6 | Per-instance `LLAMA_ARG_CTX_CHECKPOINTS=0` for single-shot workloads | +51 % prefill on hybrids, loses prompt reuse | none (env var) | none when set per instance |
+| 7 | Balanced split for multi-stream pools | throughput under concurrency, not latency | medium | none |
+| 8 | Activation sparsity (TEAL) | up to 1.5x, lossy | very high | quality gate required |
