@@ -152,3 +152,18 @@ Tesla M60 GPU and 74 GB/s on a Tesla M10 GPU; the planar FP32 kernel reaches 98 
 - `-sm tensor` (all chips in parallel): `qwen3.5:9b` 2x M60 15.4 -> 23.3 tok/s and 4x M10 4.0 -> 5.5 tok/s, but the
   generated tokens differ from `-sm layer`, so it is not enabled. Bonsai aborts in `ggml-backend-meta.cpp`.
   Containers need `--shm-size` above Docker's 64 MB default for four GPUs.
+
+## Final comparison, single RTX 2060 (12 GiB), 2026-11-30
+
+Fork image: GitHub-built candidate of run 46429536843 (`cuda13-rtx`, layers 001-013). Stock: `ollama/ollama:latest` (v0.40.18).
+Prism: PrismML `llama.cpp` build for sm_75. Identical settings: flash attention, q4_0 KV cache, greedy.
+
+| Model | Stock Ollama | Prism (`llama-bench`, pp2232 / tg128) | Fork (`llama-bench`, pp2232 / tg128) | Fork via Ollama (2232-token prompt / 150 tokens) |
+|---|---|---|---|---|
+| Bonsai 2.5 27B PQ2_0 | cannot load (HTTP 500, GGUF metadata unreadable) | 367.9 / 22.6 | 418.6 / 21.3 | 331.7 / 21.7 |
+| Bonsai 2.5 27B PTQ1_0 | cannot load | 366.4 / 30.9 | 363.8 / 25.2 | 294.0 / 25.1 |
+| qwen3.5:9b Q4_K_M (parity check) | 903.1 / 35.41 | not loadable (rope sections) | - | 982.7 / 35.44 |
+
+Reading: on prefill the fork matches or beats Prism (PQ2_0 +14 %, PTQ1_0 -1 %); decode is 94 % (PQ2_0) and 82 % (PTQ1_0) of Prism.
+The remaining PTQ1_0 gap is Prism's SoA activation layout (see above). For models both Ollama builds can load, the fork equals stock
+(decode 35.44 vs 35.41 tok/s; prefill is higher because of the batch settings in the fork image).
