@@ -138,7 +138,9 @@ See the measurement document: context checkpoints cost about a third (1290 again
 | Model | Stock decode / prefill / load | Fork decode / prefill / load |
 |---|---|---|
 | qwen3.6:35b | 49.1 / 537 tok/s / 309 s | 53.3 / 686 tok/s / 119 s |
-| qwen3.8:27b | 16.1 / 394 tok/s / 100 s | 17.0 / 344 tok/s / 227 s (single run each; repeat below) |
+| qwen3.8:27b | 16.1 / 394 tok/s / 100 s | 17.0 / 344 tok/s / 227 s (single `bench.py` run each, disk-cache noise in the load times) |
+
+Repeat for qwen3.8:27b, two rounds, page cache warmed, prefill of three further 2232-token prompts per container (identical in both rounds): stock 331.6 tok/s, fork 379.6 tok/s (+14 %). The single-run gap in the table above (344 against 394) was noise. Both used `-b 1024 -ub 1024` and a context of 8192; stock spread the model over three GPUs (5.1/4.7/5.3 GiB), the fork put 7.1 and 8.7 GiB on two and none on the slowest.
 
 ### 3.5 Greedy fill is the latency-optimal split for one stream
 
