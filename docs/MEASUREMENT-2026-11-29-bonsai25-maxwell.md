@@ -167,3 +167,17 @@ Prism: PrismML `llama.cpp` build for sm_75. Identical settings: flash attention,
 Reading: on prefill the fork matches or beats Prism (PQ2_0 +14 %, PTQ1_0 -1 %); decode is 94 % (PQ2_0) and 82 % (PTQ1_0) of Prism.
 The remaining PTQ1_0 gap is Prism's SoA activation layout (see above). For models both Ollama builds can load, the fork equals stock
 (decode 35.44 vs 35.41 tok/s; prefill 982.7 vs 903.1 tok/s, cause not isolated).
+
+## Final comparison, 3-GPU RTX cluster (2x RTX 3060 + 1x RTX 2060), 2026-11-30
+
+Configuration of the production instance on N04 (batch 512, flash attention, q4_0 KV, context 262144, `SCHED_SPREAD`), run in test
+containers on the same three GPUs. Decode 150 tokens, prefill 2232-token prompt, greedy.
+
+| Model | Stock Ollama v0.40.18 (decode / prefill, load) | Fork (decode / prefill, load) |
+|---|---|---|
+| qwen3.6:35b Q4_K_M | 50.7 / 605 tok/s, 304 s | 56.9 / 937 tok/s, 120 s |
+| qwen3.8:27b Q4_K_M | 17.2 / 23.9 tok/s, 260 s | 17.4 / 440 tok/s |
+
+Stock placed part of `qwen3.8:27b` on the CPU at this context length (7.5 GiB on the middle GPU, prefill 23.9 tok/s); the fork
+filled all three GPUs. The placement difference was observed in `nvidia-smi`, not analysed further. Prism was not measured on
+the cluster: its loader rejects Ollama's blobs (`rope.dimension_sections` has 3 entries instead of 4).
