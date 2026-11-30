@@ -80,6 +80,28 @@ No stock function disappears. The 860 `mul_mat_q` kernels differ in one immediat
 base address); the remaining instructions are equal. The 20 sm_75 functions differ in register allocation. Greedy output
 on sm_75 and sm_86 is identical (table above). Open: find the source of the 28-byte shift and remove it if it is avoidable.
 
+## Prefill GEMM and MTP on Maxwell (layer 009)
+
+Layer 009 adds a fused decode-on-load prefill GEMM for planar PQ2_0/PTQ1_0 weights (64x64 tile, 4x4 per thread, FP32 FMA)
+for 2..128 columns; larger batches stay on cuBLAS, where the one-time F32 dequantization is amortised. `GGML_CUDA_MWP_GEMM=0`
+turns it off. `llama-bench`, Q4 KV cache, tok/s:
+
+| Setup | Quant | ub | cuBLAS path | fused GEMM |
+|---|---|---|---|---|
+| 2x M60 | PQ2_0 | 64 | 26.4 | 34.5 (+31 %) |
+| 2x M60 | PQ2_0 | 512 | 46.9 | 35.3 (not used above 128 columns) |
+| 2x M60 | PTQ1_0 | 64 | 24.9 | 30.4 (+22 %) |
+| 1x M10 | PQ2_0 | 64 | 8.6 | 10.4 (+21 %) |
+| 1x M10 | PTQ1_0 | 64 | 8.6 | 8.7 |
+
+Perplexity is bit-identical with and without the GEMM (3 chunks, 3.3252). PQ2_0 and PTQ1_0 encode the same ternary
+weights, so their perplexity is identical as well.
+
+MTP on Maxwell (Ollama on the 4x M60 pool, `draft_num_predict` per request, PQ2_0, 150 tokens, greedy): no Xid / CUDA
+error any more. Decode 10.4 tok/s without MTP, 11.0 with draft 1 (acceptance 66 %), 9.7 with draft 2 (54 %), 7.9 with
+draft 3 (41 %). Verifying C columns costs close to C times a single column because the FMA rate is the limit at four
+columns, so only draft 1 pays off (+6 %). MTP stays off by default.
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a

@@ -8,6 +8,7 @@ All notable changes to this fork are documented here.
 
 - **Bonsai 2.5 27B as a patch series on Ollama v0.40.18:** the Prism delta is applied to the llama.cpp that Ollama fetches (`patches/bonsai/llama/001..008`), instead of swapping the whole tree. Standard images (`BONSAI=OFF`) are unchanged; `BONSAI=ON` is supported for `cuda12-maxwell` and `cuda13-rtx` only. See [docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md](docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md).
 - **Tesla M10/M60 (cc < 6.1):** PQ2_0 / PTQ1_0 weights are repacked once into a row-planar layout and decoded with FP32 kernels (2x M60 decode 7.6 -> 9.6 tok/s for PQ2_0, 1.3 -> 5.6 for PTQ1_0; 4x M10 1.87 -> 2.84); `OLLAMA_MAXWELL_OPT=0` turns it off.
+- **Maxwell prefill (layer 009):** fused decode-on-load GEMM for planar PQ2_0/PTQ1_0 at 2..128 columns (2x M60 prefill at ub 64: PQ2_0 26.4 -> 34.5, PTQ1_0 24.9 -> 30.4 tok/s; perplexity identical); `GGML_CUDA_MWP_GEMM=0` disables it. MTP no longer faults on Maxwell; only draft 1 pays off (+6 %), so it stays off by default. Single- and multi-GPU matrix and compatibility evidence in `docs/MEASUREMENT-2026-11-29-bonsai25-maxwell.md`.
 - **All quantized models on cc < 7.0:** the dp4a emulation uses the native `VMAD` instruction (bit-identical; `qwen3.5:9b` on 2x M60 15.5 -> 16.6 tok/s).
 - **Out-of-memory on large quantized matrices:** when the F32 dequantization of a quantized weight does not fit in free VRAM, cuBLAS runs in row slabs (previously the run aborted, e.g. perplexity on 8 GiB GPUs).
 
