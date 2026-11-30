@@ -116,7 +116,7 @@ same GPU, `llama-bench -fa 1 -ctk q4_0 -ctv q4_0 -p 512 -n 128 -r 2`, tok/s:
 | PTQ1_0 | fork | 388.9 (+4 %) | 16.2 (52 %) |
 
 Prefill is on par or better (the fork's MMQ path). PQ2_0 decode is within 6 %. PTQ1_0 decode on cc >= 6.1 is the open gap:
-Layer 010 (one warp per row for one column) gains only 4 % (16.2 -> 16.9 tok/s); the kernels run at 40-50 % of the bandwidth (nsys: 277 us gate/up, 116 us down per layer), so the rest needs Prism's activation layout. Prism reaches 192 GB/s (57 % of 336 GB/s) with its planar-transposed activation layout (`mmvq-ptq1_0.cuh`, y_soa path in
+Layer 010 (one warp per row for one column) gains 4 % (16.2 -> 16.9 tok/s) and layer 011 (balanced lanes: the old tail ran the region-2 and qh branches one after the other, now each lane takes 3 + 2 steps, no branch) brings 19.35 tok/s (63 % of Prism; perplexity 3.3247 vs 3.3252, only the order of the float terms changes); the kernels run at 40-50 % of the bandwidth (nsys: 277 us gate/up, 116 us down per layer), so the rest needs Prism's activation layout. Prism reaches 192 GB/s (57 % of 336 GB/s) with its planar-transposed activation layout (`mmvq-ptq1_0.cuh`, y_soa path in
 `mmvq.cu`/`quantize.cu`), the fork 101 GB/s (30 %). Tesla M10/M60 are not affected (planar FP32 kernel).
 
 Pool end to end (4x M60, `bonsai25-test6`, layers 001-009): Bonsai PQ2_0 decode 10.35, prefill 39.6 tok/s (before layer 009:
