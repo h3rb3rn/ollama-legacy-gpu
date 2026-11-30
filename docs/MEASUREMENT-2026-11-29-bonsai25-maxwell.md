@@ -131,6 +131,13 @@ Image `bonsai25-test7` (layers 001-011) on one RTX 2060: PQ2_0 pp512 459.7 / tg1
 greedy output (120 tokens) is byte-identical to the previous libraries for both quantizations. Pool (4x M60): Bonsai PQ2_0
 decode 10.36 / prefill 39.6 tok/s.
 
+## Layer 013: two rows per MMVQ block on cc < 6.1 (all quantized models)
+
+New parameter table `MMVQ_PARAMETERS_MAXWELL` (cc < 6.1 only, other devices keep their tables): one column is decoded with two rows
+per block, so the activation loads are shared. Integer dot products are unchanged, so results are bit-identical. `llama-bench`
+tg64, qwen3.5:9b Q4_K_M: 1x M10 4.35 -> 5.42 tok/s (+25 %), 2x M60 16.28 -> 17.53 (+8 %), 1x RTX 2060 40.38 -> 40.25 (unchanged,
+not affected). Greedy output identical on M10 and M60.
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
