@@ -34,6 +34,27 @@ All numbers are single runs on the hardware named; decode = 150-token greedy gen
 Greedy output (`--temp 0`, same seed) is token-identical before and after for Bonsai PQ2_0, PTQ1_0, qwen3.5:9b and
 qwen3.8:27b. Perplexity with the planar layout equals the stock layout bit for bit (PQ2_0, 3 chunks: 4.8130).
 
+## Single- and multi-GPU matrix (llama-bench, Q4 KV cache, flash attention, N04-RTX)
+
+pp128 / tg32 at the given depth, tok/s, before -> after (image `bonsai25-test4`). PQ2_0 single-chip runs use depth 1024.
+
+| Setup | Quant | Depth | Prefill | Decode |
+|---|---|---|---|---|
+| 1x RTX 2060 (12 GB) | PQ2_0 | 4096 | 189 -> 378 | 20.6 -> 20.5 |
+| 1x RTX 2060 | PTQ1_0 | 4096 | 162 -> 331 | 13.8 -> 15.4 |
+| 1x M60 chip (8 GB) | PTQ1_0 | 4096 | 29.5 -> 33.0 | 1.27 -> 5.29 |
+| 1x M60 chip | PQ2_0 | 1024 | out of memory (7 GB weights, ECC on), old and new | - |
+| 1x M10 chip (8 GB) | PTQ1_0 | 4096 | 8.8 -> 12.1 | 0.44 -> 1.62 |
+| 1x M10 chip | PQ2_0 | 1024 | 10.2 -> 11.5 | 2.13 -> 3.37 |
+| 2x M60 | PQ2_0 | 4096 | 32.2 -> 33.8 | 6.99 -> 8.36 |
+| 2x M60 | PTQ1_0 | 4096 | 29.2 -> 32.5 | 1.26 -> 5.26 |
+| 4x M10 | PQ2_0 | 4096 | 4.3 -> 5.8 | 1.62 -> 2.48 |
+| 4x M10 | PTQ1_0 | 4096 | 4.1 -> 5.4 | 0.32 -> 1.25 |
+
+Observations: a single M10 chip running PTQ1_0 (1.62 tok/s) decodes faster than four M10 chips in a layer pipeline
+(1.25 tok/s), so PTQ1_0 should run as one replica per chip. The RTX prefill gain comes from the MMQ path for the two
+types; RTX decode is bandwidth bound and unchanged.
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
