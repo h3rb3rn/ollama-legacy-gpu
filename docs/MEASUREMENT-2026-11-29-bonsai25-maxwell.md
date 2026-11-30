@@ -102,6 +102,25 @@ error any more. Decode 10.4 tok/s without MTP, 11.0 with draft 1 (acceptance 66 
 draft 3 (41 %). Verifying C columns costs close to C times a single column because the FMA rate is the limit at four
 columns, so only draft 1 pays off (+6 %). MTP stays off by default.
 
+## Reference: PrismML build vs this fork on one RTX 2060 (sm_75)
+
+Prism llama.cpp `prism-b12232-f702476` (CUDA 12.0.1, `75-real`) against this fork's libraries (`bonsai25-test5`), same host,
+same GPU, `llama-bench -fa 1 -ctk q4_0 -ctv q4_0 -p 512 -n 128 -r 2`, tok/s:
+
+| Quant | Build | pp512 | tg128 |
+|---|---|---|---|
+| PQ2_0 | Prism | 377.7 | 22.7 |
+| PQ2_0 | fork | 451.8 (+20 %) | 21.4 (94 %) |
+| PTQ1_0 | Prism | 375.1 | 30.9 |
+| PTQ1_0 | fork | 388.9 (+4 %) | 16.2 (52 %) |
+
+Prefill is on par or better (the fork's MMQ path). PQ2_0 decode is within 6 %. PTQ1_0 decode on cc >= 6.1 is the open gap:
+Prism reaches 192 GB/s (57 % of 336 GB/s) with its planar-transposed activation layout (`mmvq-ptq1_0.cuh`, y_soa path in
+`mmvq.cu`/`quantize.cu`), the fork 101 GB/s (30 %). Tesla M10/M60 are not affected (planar FP32 kernel).
+
+Pool end to end (4x M60, `bonsai25-test6`, layers 001-009): Bonsai PQ2_0 decode 10.35, prefill 39.6 tok/s (before layer 009:
+10.37 / 32.7); Qwen3.8:27b 5.88 / 27.4 (unchanged).
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
