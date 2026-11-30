@@ -166,4 +166,4 @@ Prism: PrismML `llama.cpp` build for sm_75. Identical settings: flash attention,
 
 Reading: on prefill the fork matches or beats Prism (PQ2_0 +14 %, PTQ1_0 -1 %); decode is 94 % (PQ2_0) and 82 % (PTQ1_0) of Prism.
 The remaining PTQ1_0 gap is Prism's SoA activation layout (see above). For models both Ollama builds can load, the fork equals stock
-(decode 35.44 vs 35.41 tok/s; prefill is higher because of the batch settings in the fork image).
+(decode 35.44 vs 35.41 tok/s; prefill 982.7 vs 903.1 tok/s, cause not isolated).
