@@ -181,3 +181,17 @@ containers on the same three GPUs. Decode 150 tokens, prefill 2232-token prompt,
 Stock placed part of `qwen3.8:27b` on the CPU at this context length (7.5 GiB on the middle GPU, prefill 23.9 tok/s); the fork
 filled all three GPUs. The placement difference was observed in `nvidia-smi`, not analysed further. Prism was not measured on
 the cluster: its loader rejects Ollama's blobs (`rope.dimension_sections` has 3 entries instead of 4).
+
+### Prism on the 3-GPU cluster (added)
+
+The earlier loader error was from the first Prism build; the rebuilt Prism (`75-real;86-real`) loads Ollama's blobs for both models unchanged.
+Raw `llama-bench` on the same three GPUs (layer split, flash attention, q4_0 KV, batch 512, pp2232 / tg128):
+
+| Model | Prism `llama-bench` (prefill / decode) | Fork through Ollama (from the table above) |
+|---|---|---|
+| qwen3.6:35b Q4_K_M | 1715 / 58.7 tok/s | 937 / 56.9 tok/s |
+| qwen3.8:27b Q4_K_M | 711 / 16.7 tok/s | 440 / 17.4 tok/s |
+
+Not like for like: `llama-bench` has no API overhead and does not allocate the 262144-token context the Ollama runs use, so its prefill
+is higher. Decode is the comparable number: the fork is at 97 % of Prism on qwen3.6:35b and 4 % above it on qwen3.8:27b.
+A like-for-like prefill comparison needs the fork's own `llama-bench` built for sm_86, which was not done.
