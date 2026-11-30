@@ -55,6 +55,31 @@ Observations: a single M10 chip running PTQ1_0 (1.62 tok/s) decodes faster than 
 (1.25 tok/s), so PTQ1_0 should run as one replica per chip. The RTX prefill gain comes from the MMQ path for the two
 types; RTX decode is bandwidth bound and unchanged.
 
+## Compatibility evidence for other models (stock behaviour is the top priority)
+
+Greedy decoding (`--temp 0 --seed 1`, flash attention, 80 tokens) with the libraries of the previous image vs `bonsai25-test5`
+gives byte-identical text:
+
+| Model | Hardware | Result |
+|---|---|---|
+| qwen3.5:9b Q4_K_M | 2x M60 | identical |
+| gpt-oss:20b | 2x M60 | identical |
+| qwen3.8:27b Q4_K_M | 4x M10 | identical |
+| qwen3.5:9b Q4_K_M, ~130-token prompt (MMQ path) | RTX 2060 (sm_75) | identical |
+| qwen3.5:9b Q4_K_M, ~130-token prompt (MMQ path) | RTX 3060 (sm_86) | identical |
+
+SASS comparison of `libggml-cuda.so`, stock build (`BONSAI=OFF`) vs `BONSAI=ON`, same flags and architectures
+(per-function hash, `cuobjdump -sass`):
+
+| Arch | Functions in stock | identical | different | only in patched build |
+|---|---|---|---|---|
+| sm_86 | 7584 | 6724 | 860 (all `mul_mat_q`) | 259 (Bonsai kernels) |
+| sm_75 | 7557 | 6677 | 880 (860 `mul_mat_q`, 20 `mul_mat_f_ids`/`flash_attn_tile`) | 259 |
+
+No stock function disappears. The 860 `mul_mat_q` kernels differ in one immediate only (`0x418` -> `0x434`, a shared-memory
+base address); the remaining instructions are equal. The 20 sm_75 functions differ in register allocation. Greedy output
+on sm_75 and sm_86 is identical (table above). Open: find the source of the 28-byte shift and remove it if it is avoidable.
+
 ## Roofline used for the decisions
 
 Microbenchmark `scripts/microbench/pq2_gemv.cu` (23.7 MB PQ2_0 matrix, F32 activation): pure read ceiling 127 GB/s on a
