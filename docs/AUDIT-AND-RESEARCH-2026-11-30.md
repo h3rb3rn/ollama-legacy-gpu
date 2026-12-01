@@ -219,3 +219,11 @@ cuda12-maxwell (ARCHS 500..900): decode 48.77 / 48.97 tok/s, prefill 1013.3 / 10
 cuda13-rtx (ARCHS 750,800,860,890,900,1000,1200): decode 49.08 / 49.00, prefill 1005.7 / 1008.1.
 Decode +0.3 %, prefill -0.6 %: no measurable benefit, RTX pools stay on cuda12-maxwell. cuda13-rtx is the image for Blackwell (sm_120 compiled, verified in the runtime ARCHS line).
 Also measured: qwen3.6:35b on 4x M10 (N04 `ollama-m10`, backend sampling on): decode 14.24 tok/s, prefill 27.2 tok/s (2231 tokens), load 119 s.
+
+## Addendum 2026-12-01: backend sampling on the production RTX cluster (qwen3.6:35b, 3 GPUs behind the x1 Gen1 ports)
+
+Same instance (`ollama`, wrapper `--no-op-offload`, ctx 262144), before/after the rollout, greedy, 150 tokens:
+- before (backend sampling off): decode 54.1 tok/s (measured after the v0.40.18 rollout)
+- after (on): decode 89.6 / 91.6 tok/s, prefill 1243 tok/s (2232 tokens; fork test without wrapper 937, stock 605)
+Per token 18.5 ms -> 11.0 ms: the ~7 ms saved is the logit read-back (~1 MB for vocab 248320) over the 0.2 GB/s PCIe port plus the host sync, as predicted by the topology analysis.
+This is the largest single gain on N04 and is a workaround for the ASM2824 downstream ports training at 2.5 GT/s x1.
