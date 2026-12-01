@@ -301,3 +301,11 @@ Layer 018: one-thread-per-row kernel for rows of at most 8 elements and at least
 Layer 019: chains without top-k stay on the host (as with backend sampling off; `LLAMA_BACKEND_SAMPLING_WIDE=1` re-enables them on the device). Gate: no model slower than with backend sampling off.
 Greedy output and fixed-seed sampling md5 identical (off / on / fix). Open: top_k=40/top_p=1.0/temperature=1.0/seed=1 through Ollama returns varying md5 with backend sampling on, i.e. seeded sampling is not reproducible on pools that run backend sampling.
 The agent could not reproduce the -12 % of gpt-oss:20b seen in my N11 runs (it measured +5 %); the difference is unexplained (hosts, batch defaults). Evidence: docs/evidence/layer-018-019-backend-sampling-m10-RESULT.md.
+
+## Addendum 2026-12-02: model load speed is hardware-limited on N04 and N02 (and why a tmpfs cache would not help)
+
+N04 and N02 both have 125 GB RAM; 101-106 GB of it is already page cache and the qwen3.6:35b blob (20.2 GiB) is fully cached on both (fincore); `dd` from it reads at 6.1-6.4 GB/s, the SATA SSDs (no NVMe) are not involved (atop on N02: ~2 MB/s disk read in the load interval).
+During a model load the PCIe RX of one M60 chip is a constant ~220 MB/s (nvidia-smi dmon), CPU 65-70 % idle. `lspci -vv` shows that the downstream ports of the ASM2824 switch on N02 (05:02.0, 05:03.0, 05:07.0) are, like on N04, 2.5 GT/s x1 (LnkCap and LnkSta),
+while the GPUs themselves report Gen3 x16 on the board side of the PLX bridge; an earlier note that N02 is "PCIe 3.0 x16" was wrong. The 2 chips of an M60 board share one such port.
+Consequences: a RAM disk (tmpfs) would only copy what the page cache already holds; loading a 28 GB model takes ~2 minutes whatever the storage; expert streaming over these links (Strata, llama.cpp-v100 style) cannot work on N02/N04.
+Measure/avoid reloads instead (keep_alive, constant context, one model per pool). N04 atop was failing (missing /var/log/atop); fixed.
