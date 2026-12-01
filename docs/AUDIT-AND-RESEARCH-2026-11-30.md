@@ -175,3 +175,11 @@ independent requests keep all stages busy.
   (12.95 tok/s) against 0.092 s for one decode step (10.87 tok/s), i.e. about 3.4 decode steps, measured while other jobs shared the hosts (the numbers scatter, pp6 came out below pp4).
   A bandwidth-bound decode only profits from speculation when k columns cost about as much as one; here they cost about k times as much. Roadmap item 5 (rollback-free verification for GDN hybrids) is
   therefore **downgraded**: it needs a decode-once multi-column kernel for PTQ1_0 and PQ2_0 first, and even then the best case on an M60 is a modest gain. It stays worthwhile on Ampere/Turing, where the one-column kernel is already bandwidth-bound.
+
+## Addendum 2026-12-01: decode-once multi-column MMVQ (rejected)
+
+Integer decode-once multi-column kernels for PQ2_0/PTQ1_0 on cc<6.1 were built and measured on a Tesla M60.
+They were 0-20 % slower than the baseline: the cost is the emulated dp4a (VMAD) per column, not the weight decode
+(1 column already ALU-bound: 315 us vs ~154 us read time; 4 columns cost 3.5-5.2x). No layer 017 from this strand.
+Open idea (not built): FP32-FMA kernel on F32 activations, column tile 8; it changes the summation order and would need the perplexity gate.
+Evidence: docs/evidence/rejected-mc-decode-once-RESULT.md, docs/evidence/rejected-017-integer-mc.diff.
