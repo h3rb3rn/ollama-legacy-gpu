@@ -227,3 +227,14 @@ Same instance (`ollama`, wrapper `--no-op-offload`, ctx 262144), before/after th
 - after (on): decode 89.6 / 91.6 tok/s, prefill 1243 tok/s (2232 tokens; fork test without wrapper 937, stock 605)
 Per token 18.5 ms -> 11.0 ms: the ~7 ms saved is the logit read-back (~1 MB for vocab 248320) over the 0.2 GB/s PCIe port plus the host sync, as predicted by the topology analysis.
 This is the largest single gain on N04 and is a workaround for the ASM2824 downstream ports training at 2.5 GT/s x1.
+
+## Addendum 2026-12-01: qwen3.6:35b on 4x Tesla M10, stock Ollama 0.24.0 vs fork
+
+Stock `ollama/ollama:0.24.0` on N11 (4x M10, CC 5.0): GPU discovery finds no device (`initial_count=0`, `inference compute id=cpu`), so the model runs on the CPU
+(the user's reference measurement was 3.5 tok/s, consistent with CPU inference); with the shared store it also failed with HTTP 500 in our container run.
+The fork supplies the Maxwell CUDA build, so the entire GPU path (not a tuning step) is what turns ~3.5 tok/s into ~10 tok/s.
+Clean A/B on the same four M10 chips (N04, qwen3.6:35b, ctx 8192, greedy, 150 tokens, prompt 2232):
+old fork image 4b3e08b8 7.78 tok/s / 26.5 prefill; new image (backend sampling off) 9.53 / 27.3; new image + backend sampling 10.15 / 27.3; + batch 512: 10.25 / 50.6 (prefill +85 %).
+Production `ollama-m10` (extra settings, batch 64) measured 14.2 tok/s decode and 27.2 prefill; not reproducible with the plain test container, so 10.2 is the comparable number.
+N02 pool (4x M60) qwen3.6:35b: decode 29.6 tok/s, prefill 148 (load 120 s), backend sampling on.
+Test-harness pitfall: containers with OLLAMA_AUTO_OPTIMIZE=0 listen on 11435 unless OLLAMA_INTERNAL_PORT=11434 and OLLAMA_HOST are set (connection reset otherwise).
