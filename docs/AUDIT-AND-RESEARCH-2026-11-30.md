@@ -200,3 +200,14 @@ Evidence: docs/evidence/rejected-mc2-fp32-fma-RESULT.md and rejected-017-fp32-mc
 The agent measured at application clock 557 MHz (N02 GPUs 4-11 are not pinned, only GPUs 0-3 are by nvidia-pool-app-clocks.service).
 Check: under sustained load the SM clock auto-boosts to ~1075 MHz; pinning GPU 4 to 1177 MHz gave no decode change (qwen3.5:4b 25.5 -> 25.7 tok/s, prefill 135.3 -> 135.2).
 Short micro-benchmarks therefore under-state M60 throughput; real workloads are not clock-limited. Pinning reverted.
+
+## Addendum 2026-12-01: backend sampling enabled by default on the pools (user decision)
+
+The user asked for performance for agentic coding harnesses (opencode etc.) and approved enabling `LLAMA_ARG_BACKEND_SAMPLING=1` by default.
+Rolled out (compose `environment:` or `.env.*` file, backups `*.bak-pre-backendsampling`): N11 `ollama`; N02 `ollama-m60-pool` and `ollama-m60-gpu4..11`;
+N04 `ollama-m60-guard`, `ollama-m10`, `ollama`, `ollama-2060a`, `ollama-2060b`. All healthy, no CUDA errors.
+Measured after rollout: M60 single chip qwen3.5:4b 25.7 -> 30.05 tok/s (+17 %); RTX 2060 qwen3.5:9b 36.1 -> 48.9 tok/s (+36 %, with the --no-op-offload wrapper).
+Verified before: greedy output identical, JSON format, stop sequences, tool calls (qwen3.6:35b, off/on both return the same read_file call).
+Known difference: temperature>0 with a fixed seed draws from another RNG stream than stock. Kill switch: remove the variable and recreate the container.
+Test-harness pitfalls found while measuring (not product bugs): containers started without `OLLAMA_AUTO_OPTIMIZE=0` let the proxy reload the model on follow-up requests,
+`OLLAMA_GPU_AUTODETECT=0` requires CUDA_VISIBLE_DEVICES, and client timeouts shorter than the ~120 s model load cancel the load.
