@@ -291,3 +291,13 @@ Bonsai 2.5 27B PQ2_0 2.92/10.5 -> 2.85/10.5; PTQ1_0 2.36/9.0 -> 2.25/9.0; qwen3.
 Earlier (before the Maxwell kernels): Bonsai PQ2_0 1.9/12.8, PTQ1_0 0.34/11.8, qwen3.8:27b 1.25/2.0 on 4x M10 (N04).
 Backend sampling on M10: dense models -3..-12 %, only the MoE model gains (+2 %), gpt-oss:20b -12 % (reproducible): it is not enabled on M10 pools (decision pending the analysis of strand D).
 (A first run of this matrix was invalid: the production instance had loaded qwen3.6:35b on the same GPUs and the test hit CUDA out of memory. The production container is stopped during exclusive tests.)
+
+## Addendum 2026-12-01: layers 018/019, backend sampling on small GPUs
+
+Root cause of the sampler slowdown on 4x Tesla M10 for chains without top-k (top_k=0, top_p=0.9): the backend top-p sampler gathers the 201k sorted logits with `ggml_get_rows` on a (1 x n_vocab) matrix;
+`k_get_rows_float` launches 201,088 blocks of 256 threads with one working thread each; on a 5-SM chip this takes 9423 ms instead of 54 ms per 300 tokens (~31 ms per token).
+Effect with top_k=0/top_p=0.9: gpt-oss:20b 10.0 -> 7.6 tok/s (-24 %), qwen3.5:9b -27 %, qwen3.6:35b -34 %. With the Ollama default top_k=40 backend sampling is equal or faster (+0..+9 %).
+Layer 018: one-thread-per-row kernel for rows of at most 8 elements and at least 1024 rows (pure copy, bit-identical on every GPU). The kernel falls to 57 ms; top_k=0/top_p=0.9 reaches 9.5-9.8 tok/s instead of 7.6.
+Layer 019: chains without top-k stay on the host (as with backend sampling off; `LLAMA_BACKEND_SAMPLING_WIDE=1` re-enables them on the device). Gate: no model slower than with backend sampling off.
+Greedy output and fixed-seed sampling md5 identical (off / on / fix). Open: top_k=40/top_p=1.0/temperature=1.0/seed=1 through Ollama returns varying md5 with backend sampling on, i.e. seeded sampling is not reproducible on pools that run backend sampling.
+The agent could not reproduce the -12 % of gpt-oss:20b seen in my N11 runs (it measured +5 %); the difference is unexplained (hosts, batch defaults). Evidence: docs/evidence/layer-018-019-backend-sampling-m10-RESULT.md.
