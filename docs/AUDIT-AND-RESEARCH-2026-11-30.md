@@ -276,3 +276,10 @@ qwen3.5:4b: MTP off 25.3 tok/s, draft 2 19.0, draft 3 15.3 (acceptance 23-30 %):
 Outputs are not always identical to the non-MTP run (verification uses other kernels than the one-column decode), texts stay coherent.
 The earlier crash was seen with qwen3.6:35b on the 4-GPU pool; that case was not retested. `OLLAMA_DRAFT_NUM_PREDICT=0` stays the default (stock-identical output); `draft_num_predict 2` is an opt-in per request for Bonsai only.
 Evidence: docs/evidence/mtp-retest-m60-RESULT.md.
+
+## Addendum 2026-12-01: layer 017, PQ2_0 decode with R=4 rows and one warp on cc<610
+
+llama-bench on one M60 (Bonsai 2.5 27B PQ2_0, 3 runs, medians): tg64 10.42 -> 12.41 tok/s (1.19x), tg128 10.39 -> 12.38, pp64 35.05 -> 35.12 (unchanged).
+Perplexity via the decode path (-b 1 -ub 1): 4.1363 (R=2) vs 4.1353 (R=4), reference 4.1335, both within 0.5 %. Kill switch `GGML_CUDA_MWP_PQ2_R4=0`. Only PQ2_0, cc<610, one column; the small_k path (K<4096) keeps priority.
+M10 not measured yet (chips busy at the time); to be verified end to end with the built image on N06.
+Evidence: docs/evidence/layer-017-pq2-r4-RESULT.md. Note: the RPC patch on `test/bonsai-rpc` is also numbered 017 and must be renumbered to 018 when the branches are merged.
