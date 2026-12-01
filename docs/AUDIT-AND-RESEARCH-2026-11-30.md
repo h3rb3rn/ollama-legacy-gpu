@@ -268,3 +268,11 @@ Not adopted. Candidate experiment: expert tensors to CPU (-ot exps=CPU) for qwen
 Decode gains at most +8 %, prefill drops 35-65 %, outputs are not identical. Layer split stays. Bug found (only reached with the tensor split): the tensor branch of `llama_prepare_model_devices` does not drop the devices
 enumerated twice through the second load of libggml-cuda.so (8 devices on 4 chips, NCCL fails, 2.5 tok/s); the layer branch filters by device_id. A dedupe in the tensor branch would fix it; not built because the mode brings no gain.
 Evidence: docs/evidence/rejected-split-mode-tensor-RESULT.md.
+
+## Addendum 2026-12-01: MTP retest on a single M60 (Xid 31 not reproduced, no gain)
+
+Image 42e4e0af, one M60 chip, 0 Xid and 0 CUDA errors with `OLLAMA_DRAFT_NUM_PREDICT` 0/2/3, default batch and production batch 64, and an ~11k-token prompt.
+qwen3.5:4b: MTP off 25.3 tok/s, draft 2 19.0, draft 3 15.3 (acceptance 23-30 %): slower. Bonsai PTQ1_0-mtp: off 5.8, draft 2 7.5 (+30 %, acceptance 60-67 %, noisy), draft 3 5.9.
+Outputs are not always identical to the non-MTP run (verification uses other kernels than the one-column decode), texts stay coherent.
+The earlier crash was seen with qwen3.6:35b on the 4-GPU pool; that case was not retested. `OLLAMA_DRAFT_NUM_PREDICT=0` stays the default (stock-identical output); `draft_num_predict 2` is an opt-in per request for Bonsai only.
+Evidence: docs/evidence/mtp-retest-m60-RESULT.md.
