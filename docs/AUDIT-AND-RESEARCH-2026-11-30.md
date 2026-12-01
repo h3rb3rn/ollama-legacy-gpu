@@ -191,3 +191,12 @@ Evidence: docs/evidence/rejected-mc-decode-once-RESULT.md, docs/evidence/rejecte
 - 2x M60 gpt-oss:20b 24.0 -> 26.9 (+12 %), qwen3.5:9b 15.4 -> 17.2 (+12 %); greedy hash identical, JSON format and stop sequences correct.
 - 3x RTX qwen3.8:27b 17.4 -> 18.1 (+4 %), greedy identical. The qwen3.6:35b cluster rows are invalid (runner failed to create_context while the VRAM was shared with other loads; both on and off failed).
 Decision: stays opt-in per instance. Seeded temperature>0 sampling uses a different RNG stream than stock, which would violate the "identical to stock" priority if it were the default.
+
+## Addendum 2026-12-01: FP32-FMA multi-column kernel (rejected) and clock check
+
+FP32-FMA decode-once kernel (ne11 2..8, cc<610, `GGML_CUDA_MWP_MC`): perplexity unchanged (4.1335), k=1 path untouched, but the k<=1.6x gate is missed
+(PTQ1_0 k=4 2.03x vs 2.9x before; PQ2_0 slower than generic). For PTQ1_0 k=3..6 it is 12-29 % faster than generic, not enough for speculation.
+Evidence: docs/evidence/rejected-mc2-fp32-fma-RESULT.md and rejected-017-fp32-mc.diff.
+The agent measured at application clock 557 MHz (N02 GPUs 4-11 are not pinned, only GPUs 0-3 are by nvidia-pool-app-clocks.service).
+Check: under sustained load the SM clock auto-boosts to ~1075 MHz; pinning GPU 4 to 1177 MHz gave no decode change (qwen3.5:4b 25.5 -> 25.7 tok/s, prefill 135.3 -> 135.2).
+Short micro-benchmarks therefore under-state M60 throughput; real workloads are not clock-limited. Pinning reverted.

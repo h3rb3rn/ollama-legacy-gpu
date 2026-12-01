@@ -1,0 +1,304 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 09937d449..519a60540 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2665,6 +2665,11 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return;
+     }
+ 
++    // [maxwell-opt] 2..8 columns (verify batches): decode once, FP32 FMA against all columns
++    if (ne12 == 1 && ne13 == 1 && ne11 >= 2 && ne11 <= 8 && ggml_cuda_mwp_type(src0->type) && ggml_cuda_mwp_mul_mat_mc(ctx, src0, src1, dst)) {
++        return;
++    }
++
+     // [maxwell-opt] PQ2_0 / PTQ1_0 in the original block layout on cc < 6.1: fused prefill GEMM (decode uses the generic MMVQ path)
+     if (ne12 == 1 && ne13 == 1 && ne11 >= 2 && ne11 <= 128 && ggml_cuda_mwp_type(src0->type) && ggml_cuda_mwp_mul_mat_gemm_blk(ctx, src0, src1, dst)) {
+         return;
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
+index 1f620c710..aaad425e1 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cu
++++ b/ggml/src/ggml-cuda/maxwell-planar.cu
+@@ -998,6 +998,269 @@ bool ggml_cuda_mwp_mul_mat_gemm_blk(ggml_backend_cuda_context & ctx, const ggml_
+     return true;
+ }
+ 
++// ---------------------------------------------------------------------------------------------------------------------
++// skinny multi-column kernel (2..8 F32 activation columns) on the ORIGINAL block layout, cc < 6.1: every weight is decoded once into
++// an FP32 value and used for NC FMAs against the activation columns (no Q8_1 quantization, no emulated dp4a).
++// ---------------------------------------------------------------------------------------------------------------------
++
++// Per warp: PQ2_0 lane l takes the 8-weight unit (l & 15) of block (l >> 4) + 2 * iteration (two code bytes, decoded through a
++// 256-entry float table in shared memory); PTQ1_0 lane l takes slot (l % 6) of block (l / 6) + 5 * iteration (4 bytes of one trit
++// group = 20 weights, table walk over the 5 trits of each byte), the 8 weights of the qh tail are handled after the main loop.
++// Activations are read once per lane and reused for all R rows of the warp; the block scale is applied per
++// unit (acc += d * sum(w * x), w in {-1, 0, 1}).
++#define MWP_MC_WARPS 4
++
++template <bool PTQ, int NC, int R>
++__global__ void __launch_bounds__(32 * MWP_MC_WARPS, R >= 6 ? 3 : 4) k_mwp_mc(
++        const char * __restrict__ w, const float * __restrict__ x, float * __restrict__ y,
++        const int rows, const int K, const size_t row_bytes, const int64_t x_stride, const int64_t y_stride) {
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    const int row0 = (blockIdx.x * MWP_MC_WARPS + warp) * R;
++    const int nblk = K >> 7;
++    constexpr size_t blk_bytes = PTQ ? sizeof(block_ptq1_0) : sizeof(block_pq2_0);
++
++    // decode tables: PQ2_0 byte -> 4 weights (code - 1); PTQ1_0 byte -> 5 trits (code - 1), same walk as the reference decode
++    __shared__ float4 ta[256];
++    __shared__ float  tb[PTQ ? 256 : 1];
++    for (int b = threadIdx.x; b < 256; b += blockDim.x) {
++        if (!PTQ) {
++            ta[b] = make_float4((float) ((b & 3) - 1), (float) (((b >> 2) & 3) - 1), (float) (((b >> 4) & 3) - 1), (float) (((b >> 6) & 3) - 1));
++        } else {
++            float f[5];
++            uint32_t v = b;
++#pragma unroll
++            for (int t = 0; t < 5; ++t) {
++                const uint32_t m = v * 3u;
++                v = m & 0xFFu;
++                f[t] = (float) ((int) (m >> 8) - 1);
++            }
++            ta[b] = make_float4(f[0], f[1], f[2], f[3]);
++            tb[b] = f[4];
++        }
++    }
++    __syncthreads();
++
++    const uint8_t * wp[R];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        wp[r] = (const uint8_t *) w + (size_t) (row0 + r < rows ? row0 + r : 0) * row_bytes;
++    }
++
++    float acc[R][NC];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int c = 0; c < NC; ++c) {
++            acc[r][c] = 0.0f;
++        }
++    }
++
++    if (!PTQ) {
++        const int u = lane & 15;
++        const int kb0 = lane >> 4;
++        const uint8_t * pb[R];       // block start of the lane's first block, advanced by two blocks per iteration
++        const float * xk[NC];
++#pragma unroll
++        for (int r = 0; r < R; ++r) { pb[r] = wp[r] + (size_t) kb0 * blk_bytes; }
++#pragma unroll
++        for (int c = 0; c < NC; ++c) { xk[c] = x + (size_t) c * x_stride + kb0 * 128 + 8 * u; }
++        uint32_t b2n[R], dn[R];
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            b2n[r] = 0; dn[r] = 0;
++            if (kb0 < nblk) {
++                dn[r] = *(const uint16_t *) pb[r];
++                b2n[r] = *(const uint16_t *) (pb[r] + 2 + 2 * u);
++            }
++        }
++        for (int kb = kb0; kb < nblk; kb += 2) {
++            uint32_t b2c[R], dc[R];
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                b2c[r] = b2n[r]; dc[r] = dn[r];
++                pb[r] += 2 * blk_bytes;
++                if (kb + 2 < nblk) {
++                    dn[r] = *(const uint16_t *) pb[r];
++                    b2n[r] = *(const uint16_t *) (pb[r] + 2 + 2 * u);
++                }
++            }
++            float wv[R][8];
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                const float4 a = ta[b2c[r] & 255], b = ta[b2c[r] >> 8];
++                wv[r][0] = a.x; wv[r][1] = a.y; wv[r][2] = a.z; wv[r][3] = a.w;
++                wv[r][4] = b.x; wv[r][5] = b.y; wv[r][6] = b.z; wv[r][7] = b.w;
++            }
++#pragma unroll
++            for (int c = 0; c < NC; ++c) {
++                const float4 x0 = __ldg((const float4 *) xk[c]);
++                const float4 x1 = __ldg((const float4 *) xk[c] + 1);
++                xk[c] += 256;
++                const float xv[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
++#pragma unroll
++                for (int r = 0; r < R; ++r) {
++                    float p = wv[r][0] * xv[0];
++#pragma unroll
++                    for (int i = 1; i < 8; ++i) {
++                        p = fmaf(wv[r][i], xv[i], p);
++                    }
++                    acc[r][c] = fmaf(__half2float(__ushort_as_half((unsigned short) dc[r])), p, acc[r][c]);
++                }
++            }
++        }
++    } else {
++        // main part: slot (lane % 6) of block (lane / 6) + 5 * iteration; lanes 30, 31 idle
++        const int g = lane / 6, slot = lane - 6 * g;
++        const bool act = lane < 30;
++        const int boff = slot < 4 ? 4 * slot : 16 + 4 * (slot - 4);
++        const int xoff = slot < 4 ? 4 * slot : 80 + 4 * (slot - 4);
++        const int xstr = slot < 4 ? 16 : 8;
++        const uint8_t * pb[R];
++        const float * xk[NC];
++#pragma unroll
++        for (int r = 0; r < R; ++r) { pb[r] = wp[r] + (size_t) g * blk_bytes; }
++#pragma unroll
++        for (int c = 0; c < NC; ++c) { xk[c] = x + (size_t) c * x_stride + g * 128 + xoff; }
++        for (int kb = g; act && kb < nblk; kb += 5) {
++            float wv[R][4][5], dv[R];
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                dv[r] = __half2float(*(const half *) (pb[r] + 26));
++                const uint32_t q = *(const uint32_t *) (pb[r] + boff);
++                pb[r] += 5 * blk_bytes;
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const uint32_t b = (q >> (8 * j)) & 0xFFu;
++                    const float4 a = ta[b];
++                    wv[r][j][0] = a.x; wv[r][j][1] = a.y; wv[r][j][2] = a.z; wv[r][j][3] = a.w; wv[r][j][4] = tb[b];
++                }
++            }
++#pragma unroll
++            for (int c = 0; c < NC; ++c) {
++                float p[R];
++#pragma unroll
++                for (int r = 0; r < R; ++r) { p[r] = 0.0f; }
++#pragma unroll
++                for (int t = 0; t < 5; ++t) {
++                    const float4 xv4 = __ldg((const float4 *) (xk[c] + xstr * t));
++                    const float xv[4] = {xv4.x, xv4.y, xv4.z, xv4.w};
++#pragma unroll
++                    for (int r = 0; r < R; ++r) {
++#pragma unroll
++                        for (int j = 0; j < 4; ++j) {
++                            p[r] = fmaf(wv[r][j][t], xv[j], p[r]);
++                        }
++                    }
++                }
++                xk[c] += 5 * 128;
++#pragma unroll
++                for (int r = 0; r < R; ++r) { acc[r][c] = fmaf(dv[r], p[r], acc[r][c]); }
++            }
++        }
++        // tail: elements 120 + 2*t + h = trit t (0..3) of qh[h]; one block per lane
++        for (int kb = lane; kb < nblk; kb += 32) {
++            float wv[R][2][4], dv[R];
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                const uint8_t * blk = wp[r] + (size_t) kb * blk_bytes;
++                dv[r] = __half2float(*(const half *) (blk + 26));
++#pragma unroll
++                for (int h = 0; h < 2; ++h) {
++                    const float4 a = ta[blk[24 + h]];
++                    wv[r][h][0] = a.x; wv[r][h][1] = a.y; wv[r][h][2] = a.z; wv[r][h][3] = a.w;
++                }
++            }
++#pragma unroll
++            for (int c = 0; c < NC; ++c) {
++                const float4 x0 = __ldg((const float4 *) (x + (size_t) c * x_stride + kb * 128 + 120));
++                const float4 x1 = __ldg((const float4 *) (x + (size_t) c * x_stride + kb * 128 + 124));
++                const float xv[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
++#pragma unroll
++                for (int r = 0; r < R; ++r) {
++                    float p = 0.0f;
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) {
++                        p = fmaf(wv[r][i & 1][i >> 1], xv[i], p);
++                    }
++                    acc[r][c] = fmaf(dv[r], p, acc[r][c]);
++                }
++            }
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int c = 0; c < NC; ++c) {
++            float v = acc[r][c];
++#pragma unroll
++            for (int o = 16; o > 0; o >>= 1) {
++                v += __shfl_xor_sync(0xFFFFFFFFu, v, o);
++            }
++            if (lane == ((r * NC + c) & 31) && row0 + r < rows) {
++                y[(size_t) c * y_stride + row0 + r] = v;
++            }
++        }
++    }
++}
++
++// rows per warp: the largest of {8, 4, 2} (PQ2_0) / {3, 2, 1} (PTQ1_0) that still gives at least 48 thread blocks (3 per SM of the M60)
++template <bool PTQ, int R>
++static void mwp_mc_launch_r(const int nc, cudaStream_t stream, const char * w, const float * x, float * y,
++        const int rows, const int K, const size_t row_bytes, const int64_t xs, const int64_t ys) {
++    const dim3 grid((rows + R * MWP_MC_WARPS - 1) / (R * MWP_MC_WARPS));
++#define MWP_MC_CASE(N) case N: k_mwp_mc<PTQ, N, R><<<grid, 32 * MWP_MC_WARPS, 0, stream>>>(w, x, y, rows, K, row_bytes, xs, ys); break;
++    switch (nc) {
++        MWP_MC_CASE(2) MWP_MC_CASE(3) MWP_MC_CASE(4) MWP_MC_CASE(5) MWP_MC_CASE(6) MWP_MC_CASE(7) MWP_MC_CASE(8)
++        default: GGML_ABORT("mwp_mc: bad column count");
++    }
++#undef MWP_MC_CASE
++}
++
++template <bool PTQ>
++static void mwp_mc_launch(const int nc, cudaStream_t stream, const char * w, const float * x, float * y,
++        const int rows, const int K, const size_t row_bytes, const int64_t xs, const int64_t ys) {
++    const int tgt = 48 * MWP_MC_WARPS;
++    if (!PTQ) {
++        if (rows >= tgt * 8)      { mwp_mc_launch_r<PTQ, 8>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++        else if (rows >= tgt * 4) { mwp_mc_launch_r<PTQ, 4>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++        else                      { mwp_mc_launch_r<PTQ, 2>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++    } else {
++        if (rows >= tgt * 3)      { mwp_mc_launch_r<PTQ, 3>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++        else if (rows >= tgt * 2) { mwp_mc_launch_r<PTQ, 2>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++        else                      { mwp_mc_launch_r<PTQ, 1>(nc, stream, w, x, y, rows, K, row_bytes, xs, ys); }
++    }
++}
++
++// block-layout PQ2_0 / PTQ1_0 weight, cc < 6.1, 2..8 F32 columns; GGML_CUDA_MWP_MC=0 switches it off
++bool ggml_cuda_mwp_mul_mat_mc(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    static const bool off = getenv("GGML_CUDA_MWP_MC") != nullptr && atoi(getenv("GGML_CUDA_MWP_MC")) == 0;
++    if (off || !ggml_cuda_maxwell_opt_enabled() || !ggml_cuda_mwp_type(src0->type) || ggml_cuda_mwp_is_planar(src0) ||
++            src1->ne[1] < 2 || src1->ne[1] > 8 || src0->view_src != nullptr || src0->ne[2] != 1 || src0->ne[3] != 1 ||
++            src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
++            src1->ne[2] != 1 || src1->ne[3] != 1 || src1->ne[0] != src0->ne[0] || (src0->ne[0] % QK_PQ2_0) != 0 ||
++            src1->nb[0] != sizeof(float) || (src1->nb[1] % 16) != 0 || (((uintptr_t) src1->data) & 15) != 0 ||
++            dst->nb[0] != sizeof(float) || (dst->nb[1] % sizeof(float)) != 0 || dst->ne[0] != src0->ne[1]) {
++        return false;
++    }
++    const int cc = ggml_cuda_info().devices[ctx.device].cc;
++    const bool ptq = src0->type == GGML_TYPE_PTQ1_0;
++    if (cc >= GGML_CUDA_CC_DP4A || (((uintptr_t) src0->data) & (ptq ? 3 : 1)) != 0 || (src0->nb[1] & (ptq ? 3 : 1)) != 0) {
++        return false;
++    }
++    const int rows = (int) src0->ne[1], ncols = (int) src1->ne[1];
++    const int64_t xs = src1->nb[1] / sizeof(float), ys = dst->nb[1] / sizeof(float);
++    if (ptq) {
++        mwp_mc_launch<true >(ncols, ctx.stream(), (const char *) src0->data, (const float *) src1->data, (float *) dst->data,
++                rows, (int) src0->ne[0], src0->nb[1], xs, ys);
++    } else {
++        mwp_mc_launch<false>(ncols, ctx.stream(), (const char *) src0->data, (const float *) src1->data, (float *) dst->data,
++                rows, (int) src0->ne[0], src0->nb[1], xs, ys);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    return true;
++}
++
+ template <bool PTQ>
+ __global__ void k_mwp_get_rows(const char * __restrict__ w, const char * __restrict__ ids, float * __restrict__ dst, const int K,
+         const size_t row_bytes, const int64_t ne10, const int64_t ne11, const size_t nb10, const size_t nb11, const size_t nb12,
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cuh b/ggml/src/ggml-cuda/maxwell-planar.cuh
+index d04f3fa6b..c72123dac 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cuh
++++ b/ggml/src/ggml-cuda/maxwell-planar.cuh
+@@ -45,6 +45,9 @@ bool ggml_cuda_mwp_mul_mat_gemm(ggml_backend_cuda_context & ctx, const ggml_tens
+ // same fused GEMM on the original block layout (no planar relayout), cc < 6.1
+ bool ggml_cuda_mwp_mul_mat_gemm_blk(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+ 
++// FP32-FMA multi-column kernel (2..8 columns, decode once, NC FMAs) on the original block layout, cc < 6.1
++bool ggml_cuda_mwp_mul_mat_mc(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
+ // contiguous F32/F16 dequantization of a planar tensor ([rows][K])
+ void ggml_cuda_mwp_to_f32(const ggml_tensor * src0, float * dst, cudaStream_t stream);
+ void ggml_cuda_mwp_to_f16(const ggml_tensor * src0, half  * dst, cudaStream_t stream);
