@@ -247,3 +247,17 @@ while Docker reported it healthy. The user's 3.5 tok/s reference is therefore mo
 N11 was rebooted (authorised); GPUs are back. Fork production instance on N11 after the reboot, qwen3.6:35b, batch 64: decode 13.52 tok/s, prefill 21.3 (load 63 s).
 Stock 0.24.0 cannot load the current qwen3.6:35b blob at all (`unable to load model`, the model carries nextn/MTP tensors and newer metadata), so no stock number exists for this model.
 Process fix: post-rollout verification must check the `inference compute` lines (GPU count), not only the container health status; Xid 79 on any Tesla host needs a reboot.
+
+## Addendum 2026-12-01: LUT / prmt decode experiment on M60 (rejected)
+
+Microbenchmark (median of 3 runs, one M60 chip, shapes of Bonsai 27B): PQ2_0 prmt with masked selector 0.87-1.0x; shared-memory table (T-MAC style) 1.00-1.13x, gain from geometry/relayout not from the table;
+prmt register table 0.3-0.4x (reads 4x the weight bytes). Even a zero-ALU kernel would reach only 1.41/1.25/1.19/1.18x over the current kernel, so the 1.3x gate is impossible on three of four shapes.
+The claim "prmt tables give 2x ALU" is refuted: a VMAD costs 2 issue slots, not 4. PTQ1_0 re-encoding to 2 bit would reach 1.11-1.45x but costs 21 % more weight memory, breaks the layer-016 prefill GEMM and makes split-K non-deterministic: not implemented.
+Side finding: the current PQ2_0 decode on cc<6.1 (R=2 rows, 4 warps) is 1.01-1.18x slower than R=4 rows, 1 warp in the microbenchmark (K=5120: 40 blocks over 4 warps unevenly); to be verified in llama-bench.
+Evidence: docs/evidence/rejected-lut-decode-RESULT.md.
+
+## Addendum 2026-12-01: stratallm.org / Strata (assessment)
+
+Secondary community site about the Niko1221/Strata engine (MIT; own C++/CUDA engine with vendored ggml). Techniques: frequency-based hot-expert cache in VRAM, router-predicted prefetch into the page cache (Linux file path), MTP draft + prompt lookup,
+own MMQ kernels. Minimum GPU unclear (CMake comment sm_80, benchmarks down to sm_60/61); Maxwell not supported. Expert streaming needs fast PCIe, useless on the 0.2 GB/s x1 ports of N04.
+Not adopted. Candidate experiment: expert tensors to CPU (-ot exps=CPU) for qwen3.8-flash-next:125b (120 GB) on N02/N04 against the layer split.
