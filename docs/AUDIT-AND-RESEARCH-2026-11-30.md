@@ -211,3 +211,11 @@ Verified before: greedy output identical, JSON format, stop sequences, tool call
 Known difference: temperature>0 with a fixed seed draws from another RNG stream than stock. Kill switch: remove the variable and recreate the container.
 Test-harness pitfalls found while measuring (not product bugs): containers started without `OLLAMA_AUTO_OPTIMIZE=0` let the proxy reload the model on follow-up requests,
 `OLLAMA_GPU_AUTODETECT=0` requires CUDA_VISIBLE_DEVICES, and client timeouts shorter than the ~120 s model load cancel the load.
+
+## Addendum 2026-12-01: cuda13-rtx A/B on RTX 2060
+
+Same wrapper (--no-op-offload), env file and backend sampling; qwen3.5:9b, 2232-token prompt, two runs each.
+cuda12-maxwell (ARCHS 500..900): decode 48.77 / 48.97 tok/s, prefill 1013.3 / 1013.2.
+cuda13-rtx (ARCHS 750,800,860,890,900,1000,1200): decode 49.08 / 49.00, prefill 1005.7 / 1008.1.
+Decode +0.3 %, prefill -0.6 %: no measurable benefit, RTX pools stay on cuda12-maxwell. cuda13-rtx is the image for Blackwell (sm_120 compiled, verified in the runtime ARCHS line).
+Also measured: qwen3.6:35b on 4x M10 (N04 `ollama-m10`, backend sampling on): decode 14.24 tok/s, prefill 27.2 tok/s (2231 tokens), load 119 s.
