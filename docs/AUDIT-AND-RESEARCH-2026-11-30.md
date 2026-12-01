@@ -183,3 +183,11 @@ They were 0-20 % slower than the baseline: the cost is the emulated dp4a (VMAD) 
 (1 column already ALU-bound: 315 us vs ~154 us read time; 4 columns cost 3.5-5.2x). No layer 017 from this strand.
 Open idea (not built): FP32-FMA kernel on F32 activations, column tile 8; it changes the summation order and would need the perplexity gate.
 Evidence: docs/evidence/rejected-mc-decode-once-RESULT.md, docs/evidence/rejected-017-integer-mc.diff.
+
+## Addendum 2026-12-01: backend sampling matrix (opt-in decision)
+
+`LLAMA_ARG_BACKEND_SAMPLING=1` (logits stay on the GPU; avoids ~1 MB/token readback over the 2.5 GT/s x1 ports of N04):
+- 1x RTX 2060 qwen3.5:9b: 39.3 -> 48.3 tok/s (+23 %), identical md5.
+- 2x M60 gpt-oss:20b 24.0 -> 26.9 (+12 %), qwen3.5:9b 15.4 -> 17.2 (+12 %); greedy hash identical, JSON format and stop sequences correct.
+- 3x RTX qwen3.8:27b 17.4 -> 18.1 (+4 %), greedy identical. The qwen3.6:35b cluster rows are invalid (runner failed to create_context while the VRAM was shared with other loads; both on and off failed).
+Decision: stays opt-in per instance. Seeded temperature>0 sampling uses a different RNG stream than stock, which would violate the "identical to stock" priority if it were the default.
