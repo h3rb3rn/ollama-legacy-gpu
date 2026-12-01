@@ -259,3 +259,9 @@ Verified in the shipped image through Ollama on an M10 chip: Bonsai PTQ1_0 decod
 GitHub run 46520594930 (commit 7ffd0f8), `cuda12-maxwell` candidate `sha256:1b6163c66a5e2bebb6d356c172d24f84e6b7ad55d3a9869b1499340545ab064a`, now runs on the N02 pool and its eight single-GPU endpoints,
 on N11-M10 and on the five N04 instances. N02 pool through Ollama (batch 512, `num_ctx` 8192): Bonsai PQ2_0 decode 10.31 / prefill 49.4 tok/s, qwen3.8:27b 6.75 / 48.9; no CUDA errors in the logs.
 qwen3.6:35b on N04 (3 RTX GPUs, 28.06 GB in VRAM): 54.2 tok/s decode. N06-M10 has neither Docker nor Ollama.
+
+## Rollout of the image with layers 001 to 016 (2026-12-01)
+
+GitHub run 46557028300 (commit cf45122), `cuda12-maxwell` candidate `sha256:42e4e0af5643c094fc02cdb87d40a2df6802a3bf6fcb3a96bb1171b048cfe2f4`, runs on the N02 pool and its eight single-GPU endpoints, N11-M10 and the five N04 instances;
+all healthy, no CUDA errors in the logs. N02 pool through Ollama (batch 512, `num_ctx` 8192): Bonsai PQ2_0 decode 11.11 (10.31 with layers 001-015) / prefill 47.2 (49.4) tok/s, qwen3.8:27b 6.69 / 48.9 (unchanged).
+qwen3.6:35b on N04: 54.1 tok/s, 28.06 GB in VRAM. Layer 016 details: `docs/LAYER-016-BLOCK-LAYOUT-GEMM-2026-12-01.md`.
