@@ -261,3 +261,10 @@ Evidence: docs/evidence/rejected-lut-decode-RESULT.md.
 Secondary community site about the Niko1221/Strata engine (MIT; own C++/CUDA engine with vendored ggml). Techniques: frequency-based hot-expert cache in VRAM, router-predicted prefetch into the page cache (Linux file path), MTP draft + prompt lookup,
 own MMQ kernels. Minimum GPU unclear (CMake comment sm_80, benchmarks down to sm_60/61); Maxwell not supported. Expert streaming needs fast PCIe, useless on the 0.2 GB/s x1 ports of N04.
 Not adopted. Candidate experiment: expert tensors to CPU (-ot exps=CPU) for qwen3.8-flash-next:125b (120 GB) on N02/N04 against the layer split.
+
+## Addendum 2026-12-01: split mode tensor on 4x M60 (rejected)
+
+`LLAMA_ARG_SPLIT_MODE=tensor` against the default layer split on 4 M60 chips (decode / prefill, tok/s): qwen3.5:9b 19.5/104 -> 20.0/69; gpt-oss:20b 27.2/88 -> 29.4/50 (output diverges: number list); qwen3.6:35b 28.7/76.5 -> 19.5/26 (output diverges later in the text).
+Decode gains at most +8 %, prefill drops 35-65 %, outputs are not identical. Layer split stays. Bug found (only reached with the tensor split): the tensor branch of `llama_prepare_model_devices` does not drop the devices
+enumerated twice through the second load of libggml-cuda.so (8 devices on 4 chips, NCCL fails, 2.5 tok/s); the layer branch filters by device_id. A dedupe in the tensor branch would fix it; not built because the mode brings no gain.
+Evidence: docs/evidence/rejected-split-mode-tensor-RESULT.md.
