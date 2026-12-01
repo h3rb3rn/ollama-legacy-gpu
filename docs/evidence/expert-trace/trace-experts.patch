@@ -1,0 +1,68 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 09937d449..0f45ea234 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -5439,8 +5439,43 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+     return 0;
+ }
+ 
++// [trace] routing tracer: GGML_TRACE_EXPERTS=<file> -> per MUL_MAT_ID ids tensor (I32 [n_expert_used, n_tokens]) append a binary record
++// record: u16 layer, u16 n_used, u32 n_tokens, then n_tokens*n_used u16 expert ids. Off by default.
++static const char * ggml_cuda_trace_experts_path() {
++    static const char * p = getenv("GGML_TRACE_EXPERTS");
++    return (p && *p) ? p : nullptr;
++}
++
++static void ggml_cuda_trace_experts_node(ggml_backend_cuda_context * cuda_ctx, const ggml_tensor * node, const ggml_tensor *& last_ids) {
++    const ggml_tensor * ids = node->src[2];
++    if (ids == nullptr || ids->type != GGML_TYPE_I32 || ids == last_ids || ids->ne[2] != 1) {
++        return;
++    }
++    last_ids = ids;
++    // layer index from the node name suffix "-<il>"
++    const char * dash = strrchr(node->name, '-');
++    int il = dash ? atoi(dash + 1) : -1;
++    const int n_used = (int) ids->ne[0], n_tok = (int) ids->ne[1];
++    std::vector<int32_t> buf((size_t) n_used * n_tok);
++    CUDA_CHECK(cudaDeviceSynchronize());
++    CUDA_CHECK(cudaMemcpy2D(buf.data(), n_used * sizeof(int32_t), ids->data, ids->nb[1], n_used * sizeof(int32_t), n_tok, cudaMemcpyDeviceToHost));
++    std::vector<uint16_t> out(buf.size());
++    for (size_t k = 0; k < buf.size(); k++) { out[k] = (uint16_t) buf[k]; }
++    static std::mutex mtx;
++    std::lock_guard<std::mutex> lock(mtx);
++    FILE * f = fopen(ggml_cuda_trace_experts_path(), "ab");
++    if (f) {
++        uint16_t h0 = (uint16_t) il, h1 = (uint16_t) n_used; uint32_t h2 = (uint32_t) n_tok;
++        fwrite(&h0, 2, 1, f); fwrite(&h1, 2, 1, f); fwrite(&h2, 4, 1, f);
++        fwrite(out.data(), 2, out.size(), f);
++        fclose(f);
++    }
++    GGML_UNUSED(cuda_ctx);
++}
++
+ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+     bool graph_evaluated_or_captured = false;
++    const ggml_tensor * trace_last_ids = nullptr;
+ 
+     // flag used to determine whether it is an integrated_gpu
+     const bool integrated            = ggml_cuda_info().devices[cuda_ctx->device].integrated;
+@@ -5595,6 +5630,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                if (ggml_cuda_trace_experts_path() && node->op == GGML_OP_MUL_MAT_ID) {
++                    ggml_cuda_trace_experts_node(cuda_ctx, node, trace_last_ids);
++                }
++
+                 int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 if (nodes_to_skip != 0) {
+@@ -5720,7 +5759,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+ 
+     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+-    if (graph->is_enabled()) {
++    if (graph->is_enabled() && !ggml_cuda_trace_experts_path()) {
+         // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
+         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
+         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);

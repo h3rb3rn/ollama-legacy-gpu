@@ -309,3 +309,11 @@ During a model load the PCIe RX of one M60 chip is a constant ~220 MB/s (nvidia-
 while the GPUs themselves report Gen3 x16 on the board side of the PLX bridge; an earlier note that N02 is "PCIe 3.0 x16" was wrong. The 2 chips of an M60 board share one such port.
 Consequences: a RAM disk (tmpfs) would only copy what the page cache already holds; loading a 28 GB model takes ~2 minutes whatever the storage; expert streaming over these links (Strata, llama.cpp-v100 style) cannot work on N02/N04.
 Measure/avoid reloads instead (keep_alive, constant context, one model per pool). N04 atop was failing (missing /var/log/atop); fixed.
+
+## Addendum 2026-12-02: expert routing skew and tiering feasibility (qwen3.6:35b)
+
+Routing trace (4 prompt classes, 4x M10): the top 10 % of the experts take 60-76 % of the decode accesses, the top 25 % take 84-93 %; 44-52 % of a token's experts were already active for the previous token.
+A static profile is class dependent (50 % cache: 94-96 % hits with its own profile, 65-90 % with a pooled profile of the other classes). SLRU with one global pool: 91.5 % at 30 % cache size, 97.5 % at 50 %. A 512-token prefill batch touches 77-80 % of all experts per layer.
+Host-to-GPU is 0.194 GB/s on both N02 (M60) and N04 (M10), pinned or not (x1 Gen1 uplink); one expert costs 9.8 ms (35B, 1.9 MB) / 16.9 ms (125B, 3.28 MB) to copy.
+Conclusion: expert tiering by copying over these links is not worthwhile (at most 1-2.5 tok/s extrapolated for the 125B). Cold experts computed on the CPU would give ~3.6-4 tok/s for qwen3.8-flash-next:125b on N04 only (85 % of the experts in VRAM; N02 63 %; N11 impossible). Extrapolated from the 35B curves, not measured; trace the 125B and measure the CPU matvec rate on the EPYC 3151 before building anything.
+Evidence: docs/evidence/expert-trace/.
