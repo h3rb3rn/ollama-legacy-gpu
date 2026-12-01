@@ -13,7 +13,7 @@ Tests: 93 passed (`test_proxy_routing::test_next_turn_of_a_conversation_returns_
 
 ## Finding: layer 016 (rpc-server never repacks)
 The sm_5x in-place relayout of PQ2_0 weights marks a weight in `tensor->extra`. The RPC server rebuilds tensor objects for every graph,
-so the mark is lost and the relayout would run again on already planar weights. `016-rpc-server-no-repack.patch` sets
+so the mark is lost and the relayout would run again on already planar weights. `017-rpc-server-no-repack.patch` sets
 `OLLAMA_MAXWELL_OPT=0` inside `rpc-server` unless the variable is set. The negative control (worker with the variable set to 1) was not run.
 
 ## Test (head: RTX 2060 on N04, workers: four Tesla M60 on N02-M60 over 1 GbE, same image, flash attention, q4_0 KV, greedy, 100 tokens)

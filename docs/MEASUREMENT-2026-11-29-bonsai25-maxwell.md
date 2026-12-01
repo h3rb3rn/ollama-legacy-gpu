@@ -239,3 +239,29 @@ Stock Ollama has the same runner behaviour (605 tok/s in the cluster table).
 ### Layer 014 on the RTX 3060 (sm_86)
 
 `llama-bench` PTQ1_0 q4_0 KV: tg128 27.76 -> 35.73 tok/s (+29 %), Prism 36.43 (98 %); pp512 477.7, Prism 512.5 (93 %).
+
+## Layer 015: PTQ1_0 decodes through the generic path on cc < 6.1
+
+Layers 010 to 013 made the generic MMVQ path faster than the planar FP32 decode kernel of layer 005 for PTQ1_0. 27B, q4_0 KV, `llama-bench`:
+
+| Device | Planar (pp64 / tg32) | Generic (pp64 / tg32) |
+|---|---|---|
+| 1x M60 | 31.1 / 5.68 | 22.2 / 8.17 |
+| 2x M60 | 30.6 / 5.67 | 22.0 / 8.28 |
+| 1x M10 chip | 0.72 / 0.22 (pp32 / tg16) | 2.61 / 2.39 (pp32 / tg16) |
+
+`mwp_eligible` therefore refuses PTQ1_0 unless `GGML_CUDA_MWP_PTQ1=1`; the planar prefill GEMM is lost for that type (M60 pp64 -29 %), decode gains 44 % (M60) and 11x (M10). Greedy output
+(80 tokens) and perplexity (4.1335) are identical on the M60. PQ2_0 keeps the planar layout: its generic decode is only 4 % faster (10.87 vs 10.48 tok/s on 2x M60) while the planar prefill is 38 % faster.
+Verified in the shipped image through Ollama on an M10 chip: Bonsai PTQ1_0 decode 2.56 tok/s.
+
+## Rollout of the image with layers 001 to 015 (2026-12-01)
+
+GitHub run 46520594930 (commit 7ffd0f8), `cuda12-maxwell` candidate `sha256:1b6163c66a5e2bebb6d356c172d24f84e6b7ad55d3a9869b1499340545ab064a`, now runs on the N02 pool and its eight single-GPU endpoints,
+on N11-M10 and on the five N04 instances. N02 pool through Ollama (batch 512, `num_ctx` 8192): Bonsai PQ2_0 decode 10.31 / prefill 49.4 tok/s, qwen3.8:27b 6.75 / 48.9; no CUDA errors in the logs.
+qwen3.6:35b on N04 (3 RTX GPUs, 28.06 GB in VRAM): 54.2 tok/s decode. N06-M10 has neither Docker nor Ollama.
+
+## Rollout of the image with layers 001 to 016 (2026-12-01)
+
+GitHub run 46557028300 (commit cf45122), `cuda12-maxwell` candidate `sha256:42e4e0af5643c094fc02cdb87d40a2df6802a3bf6fcb3a96bb1171b048cfe2f4`, runs on the N02 pool and its eight single-GPU endpoints, N11-M10 and the five N04 instances;
+all healthy, no CUDA errors in the logs. N02 pool through Ollama (batch 512, `num_ctx` 8192): Bonsai PQ2_0 decode 11.11 (10.31 with layers 001-015) / prefill 47.2 (49.4) tok/s, qwen3.8:27b 6.69 / 48.9 (unchanged).
+qwen3.6:35b on N04: 54.1 tok/s, 28.06 GB in VRAM. Layer 016 details: `docs/LAYER-016-BLOCK-LAYOUT-GEMM-2026-12-01.md`.

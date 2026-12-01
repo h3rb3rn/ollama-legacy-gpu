@@ -160,3 +160,18 @@ independent requests keep all stages busy.
 | 6 | Per-instance `LLAMA_ARG_CTX_CHECKPOINTS=0` for single-shot workloads | +51 % prefill on hybrids, loses prompt reuse | none (env var) | none when set per instance |
 | 7 | Balanced split for multi-stream pools | throughput under concurrency, not latency | medium | none |
 | 8 | Activation sparsity (TEAL) | up to 1.5x, lossy | very high | quality gate required |
+
+## 5. Addendum 2026-12-01: PCIe links on N04-RTX, speculation cost breakdown
+
+* `nvidia-smi` on N04-RTX: every RTX card (indices 0, 1, 2, 3, 6) and the GTX 1060 train at **PCIe Gen1 x1** (`pcie.link.gen.max` 1, width 1 of 16); the Tesla M60 sit on Gen3 x16 and the M10 on Gen3 x8.
+  Measured `cudaMemcpy` rate on the RTX 2060: 0.21 GB/s device to host, 0.19 GB/s host to device (150 MiB in 0.75 s). Consequences measured or derived this session:
+  model loads of 20 to 30 GB take minutes (qwen3.6:35b 119 to 309 s), a 150 MiB recurrent-state checkpoint costs about 0.75 s, and a speculative round of a hybrid model costs about one second even at 100 % acceptance.
+  The prefill loss from context checkpoints (section 3.3) is the same effect. These are slot or riser properties of the host, not of the software; a Gen3 x8/x16 slot would remove them.
+* Speculation on hybrids, details and the rejected patch: `docs/SPEC-DECODING-GDN-2026-12-01.md`. Root cause: `need_n_rs_seq()` enables the in-VRAM rollback only for MTP, EAGLE3 and DFlash types, so `draft-simple` and n-gram fall back to host checkpoints.
+  `draft-mtp` runs without a crash on Bonsai but is not faster than the quiet baseline on the RTX 2060 (22 to 28.7 against 28.6 tok/s); `OLLAMA_DRAFT_NUM_PREDICT=0` stays.
+
+* Speculation on a Gen3 x16 Tesla M60 (2026-12-01, same server, Bonsai PTQ1_0 target, qwen3.5:0.8b draft): no speculation 8.1 tok/s; `draft-simple` 1.3 to 2.0 tok/s with 60 to 90 % acceptance.
+  The collapse therefore does not come from the x1 link alone. Verifying several tokens does not amortise the weight decode on Maxwell: PQ2_0 on 2x M60 takes about 0.31 s for a four-token batch
+  (12.95 tok/s) against 0.092 s for one decode step (10.87 tok/s), i.e. about 3.4 decode steps, measured while other jobs shared the hosts (the numbers scatter, pp6 came out below pp4).
+  A bandwidth-bound decode only profits from speculation when k columns cost about as much as one; here they cost about k times as much. Roadmap item 5 (rollback-free verification for GDN hybrids) is
+  therefore **downgraded**: it needs a decode-once multi-column kernel for PTQ1_0 and PQ2_0 first, and even then the best case on an M60 is a modest gain. It stays worthwhile on Ampere/Turing, where the one-column kernel is already bandwidth-bound.
