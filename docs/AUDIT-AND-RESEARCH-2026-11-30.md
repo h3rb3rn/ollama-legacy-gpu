@@ -238,3 +238,12 @@ old fork image 4b3e08b8 7.78 tok/s / 26.5 prefill; new image (backend sampling o
 Production `ollama-m10` (extra settings, batch 64) measured 14.2 tok/s decode and 27.2 prefill; not reproducible with the plain test container, so 10.2 is the comparable number.
 N02 pool (4x M60) qwen3.6:35b: decode 29.6 tok/s, prefill 148 (load 120 s), backend sampling on.
 Test-harness pitfall: containers with OLLAMA_AUTO_OPTIMIZE=0 listen on 11435 unless OLLAMA_INTERNAL_PORT=11434 and OLLAMA_HOST are set (connection reset otherwise).
+
+## Addendum 2026-12-01 (later): correction on N11 and the stock 0.24.0 comparison
+
+The previous addendum claimed stock 0.24.0 cannot see Maxwell. That was wrong: stock 0.24.0 detects M10 (CC 5.0, N04 and N11 after reboot) and M60 (CC 5.2, N02) via its cuda_v12 library.
+Root cause on N11: the four M10 had fallen off the bus on 2026-11-29 15:54 (Xid 79, "GPU Reset Required") and were never reset; `ollama` ran CPU-only (`inference compute id=cpu`)
+while Docker reported it healthy. The user's 3.5 tok/s reference is therefore most likely CPU inference caused by the dead GPUs, not stock-on-M10 performance.
+N11 was rebooted (authorised); GPUs are back. Fork production instance on N11 after the reboot, qwen3.6:35b, batch 64: decode 13.52 tok/s, prefill 21.3 (load 63 s).
+Stock 0.24.0 cannot load the current qwen3.6:35b blob at all (`unable to load model`, the model carries nextn/MTP tensors and newer metadata), so no stock number exists for this model.
+Process fix: post-rollout verification must check the `inference compute` lines (GPU count), not only the container health status; Xid 79 on any Tesla host needs a reboot.
