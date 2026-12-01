@@ -283,3 +283,11 @@ llama-bench on one M60 (Bonsai 2.5 27B PQ2_0, 3 runs, medians): tg64 10.42 -> 12
 Perplexity via the decode path (-b 1 -ub 1): 4.1363 (R=2) vs 4.1353 (R=4), reference 4.1335, both within 0.5 %. Kill switch `GGML_CUDA_MWP_PQ2_R4=0`. Only PQ2_0, cc<610, one column; the small_k path (K<4096) keeps priority.
 M10 not measured yet (chips busy at the time); to be verified end to end with the built image on N06.
 Evidence: docs/evidence/layer-017-pq2-r4-RESULT.md. Note: the RPC patch on `test/bonsai-rpc` is also numbered 017 and must be renumbered to 018 when the branches are merged.
+
+## Addendum 2026-12-01: 4x Tesla M10 (N11), fork image 42e4e0af, exclusive GPUs, batch 512, FA + Q4 KV, SCHED_SPREAD
+
+Decode / prefill tok/s, backend sampling off -> on:
+Bonsai 2.5 27B PQ2_0 2.92/10.5 -> 2.85/10.5; PTQ1_0 2.36/9.0 -> 2.25/9.0; qwen3.8:27b Q4_K_M 1.61/3.2 -> 1.53/3.2; qwen3.6:35b 8.79/45.4 -> 8.97/45.8.
+Earlier (before the Maxwell kernels): Bonsai PQ2_0 1.9/12.8, PTQ1_0 0.34/11.8, qwen3.8:27b 1.25/2.0 on 4x M10 (N04).
+Backend sampling on M10: dense models -3..-12 %, only the MoE model gains (+2 %), gpt-oss:20b -12 % (reproducible): it is not enabled on M10 pools (decision pending the analysis of strand D).
+(A first run of this matrix was invalid: the production instance had loaded qwen3.6:35b on the same GPUs and the test hit CUDA out of memory. The production container is stopped during exclusive tests.)
