@@ -317,3 +317,10 @@ A static profile is class dependent (50 % cache: 94-96 % hits with its own profi
 Host-to-GPU is 0.194 GB/s on both N02 (M60) and N04 (M10), pinned or not (x1 Gen1 uplink); one expert costs 9.8 ms (35B, 1.9 MB) / 16.9 ms (125B, 3.28 MB) to copy.
 Conclusion: expert tiering by copying over these links is not worthwhile (at most 1-2.5 tok/s extrapolated for the 125B). Cold experts computed on the CPU would give ~3.6-4 tok/s for qwen3.8-flash-next:125b on N04 only (85 % of the experts in VRAM; N02 63 %; N11 impossible). Extrapolated from the 35B curves, not measured; trace the 125B and measure the CPU matvec rate on the EPYC 3151 before building anything.
 Evidence: docs/evidence/expert-trace/.
+
+## Addendum 2026-12-02: rollout of layers 017-019 (image 6705ffee, GH run 46736226120, commit 058f91f)
+
+Checks before the rollout (N11, 4x M10, image 6705ffee against 42e4e0af): greedy md5 over three prompts identical for Bonsai PQ2_0, Bonsai PTQ1_0 and qwen3.6:35b. Layer 017 gives no gain on M10 (2.92 -> 2.93 tok/s; sm_50 keeps the planar PQ2_0 kernel, the R=4 path serves cc 5.2),
++19 % on M60. Backend sampling on the M10 pools: Bonsai -2 %, qwen3.6:35b equal, default sampling -6 % (single run) -> switched off there; the top_k=0/top_p=0.9 case no longer regresses (8.38 vs 8.36 tok/s).
+Rolled out (digest-pinned, GPU-count check added to the rollout script: the `inference compute` lines must show at least one non-CPU device): N11 `ollama` (backend sampling off, batch 512); N04 `ollama`, `ollama-2060a/b`, `ollama-m60-guard`, `ollama-m10` (backend sampling off, batch 512);
+N02 `ollama-m60-pool` and `ollama-m60-gpu4..11`. All healthy, GPUs detected. N06 still runs the local image copy of 42e4e0af and is updated after the open tests. Backups: `*.bak-pre-017`, `*.bak-pre-bonsai014`, `*.bak-pre-backendsampling`.
