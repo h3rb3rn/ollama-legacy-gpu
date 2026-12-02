@@ -384,3 +384,10 @@ Gain with every layer on the GPU (qwen3.5:9b, M60): decode 15.4 -> 17.3 tok/s at
 Final data of the layer study (agent U): on the M10 `num_gpu = n-1` costs 0..-6 % decode and gives +14k (PTQ1_0) / +18k (PQ2_0) context (acceptable when context is short); the Tesla cards have no host spill of the compute buffer, the limit is a hard OOM at load, not the prefill collapse seen on the Blackwell laptop.
 Gain of all layers on the GPU (qwen3.5:9b, M60): decode +24..+55 % (f16) / +19..+34 % (q4_0), prefill +27..+110 %; stock Ollama is slower than the fork on both chips (M60 f16: 7.7 against 17.3 tok/s). `num_gpu = n-1` changes the md5 for 4 of 5 models, `LLAMA_INPUT_LAYER_GPU=0` does not.
 Not tested: Modelfile `PARAMETER num_gpu`, `num_gpu = n-1` with the fit active, `Dockerfile.cuda13-rtx` (the next image is tested on RTX and the multi-GPU pools before the rollout).
+
+## Addendum 2026-12-02: rollout of image 19dd8590 (GH run 46945961593, commit 76bf302, git tag 0.40.18-bonsai-dev.3)
+
+The image drops the duplicate `libggml-cuda.so`. Rolled out on N02 (pool and 8 single endpoints), N04 (`ollama`, `ollama-2060a/b`, `ollama-m10`, `ollama-m60-guard`), N11 and N06; all healthy, GPUs detected.
+Measured after the rollout on a single M60 chip: qwen3.5:9b 34/34 layers on the GPU, decode 19.3 tok/s (before 33/34 and 15-17), prefill 74.8; qwen3.5:4b unchanged (29.8 tok/s, it fitted already). Single RTX 2060: greedy md5 identical, decode 49.7 against 49.3 tok/s.
+3 RTX (qwen3.6:35b, 2 runs per image, deterministic): the md5 differs from the previous image (`76161ee9d6d1` against `32090d3f3b90`) because the layer split changed: weights per GPU 3341/8567/8268 MiB before, 4311/7596/8268 MiB now (smaller fit reserve like stock, ~1 GB of layers moved to CUDA0, another GPU generation), decode 93.9 against 91.8 tok/s (-2 %, noise). The output on the same hardware is deterministic per image; stock-like placement is the intended behaviour.
+Test pitfall: a test container on GPUs that a production instance reloads at the same moment gives HTTP 500; stop the production container for the duration of the test.
