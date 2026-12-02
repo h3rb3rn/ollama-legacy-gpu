@@ -353,3 +353,9 @@ Evidence: docs/evidence/layer-020-moe-mmq-RESULT.md.
 
 `scripts/model-cache-warm.sh <models-dir> <model:tag>...` reads the blobs of the listed models (manifest lookup for registry and hf.co names) into the page cache at boot (systemd oneshot, nice 19, idle IO class), installed on N02, N04 and N11 as `model-cache-warm.service` (enabled).
 Reason: the hosts' RAM is the only cache (SATA SSDs, no NVMe); after a reboot (N11 on 2026-12-01) the first load otherwise reads cold from disk. N04: qwen3.6:35b, qwen3.5:9b, qwen3.8:27b-q4_K_M, gpt-oss:20b; N02: qwen3.6:35b, qwen3.5:9b, qwen3.8:27b, gpt-oss:20b; N11: qwen3.6:35b, qwen3.5:9b.
+
+## Addendum 2026-12-02: broad regression matrix, old (42e4e0af) against new image (6705ffee, layers 001-019)
+
+Greedy md5 (seed 1, temperature 0, 100 tokens, 3 prompts): M60 chip, 23 models: 69 of 69 identical (also with `LLAMA_ARG_BACKEND_SAMPLING=1`); RTX 2060, 24 models incl. deepseek-r1:14b: 72 of 72 identical. gpt-oss:20b does not fit a 12 GiB chip (same CUDA OOM before and after); Kolibri (44 GiB) and models beyond 12 GiB not covered.
+Against stock Ollama 0.35.0 (not the same engine version as the fork base 0.40.18): only 15 of 66 prompts match on M60; prompt token counts are equal, texts diverge mid-sentence (numerics, not template). A stock reference of the same version (0.40.18) is needed to separate engine-version from fork-kernel differences.
+Side note: Apertus-8B repeats itself on both chips in old and new image (not a regression). Evidence: docs/evidence/regression/RESULT.md.
