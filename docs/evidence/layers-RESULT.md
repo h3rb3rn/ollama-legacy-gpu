@@ -1,17 +1,15 @@
 # Aufgabe U: 33/34 Layer auf M10/M60, Ursache, Korrektur, Ausgabeschicht/Embedding auf der CPU
 
-Stand: ZWISCHENBERICHT (M60 komplett, M10-Messungen zu Embedding/Ausgabeschicht laufen noch), 2026-12-02. Rohdaten, Skripte und Logs: `~/bonsai-port/handoff/layers/raw/` (`n02/` M60, `n04/` M10, `lay.py`, `ext.py`, `probe.py`, `mkspec.py`, `regr3.py`). Es wurde nichts gepusht, `~/bonsai-port/repo` und `/opt/deployment/ollama/fork/repo` sind unverändert.
+Stand: ENDBERICHT, 2026-12-02. Rohdaten, Skripte und Logs: `~/bonsai-port/handoff/layers/raw/` (`n02/` M60, `n04/` M10, `lay.py`, `ext.py`, `probe.py`, `mkspec.py`, `regr3.py`). Es wurde nichts gepusht, `~/bonsai-port/repo` und `/opt/deployment/ollama/fork/repo` sind unverändert.
 
 Images: FORK = `ghcr.io/h3rb3rn/ollama-legacy@sha256:6705ffee...43296f` (Ollama 0.40.18 + Fork-Schichten), STOCK = `ollama/ollama:0.40.18`. Hardware: M60 = Chip GPU 8 / GPU 9 auf N02 (EPYC 3151, 4 Kerne), M10 = Chip `GPU-f668b685...` auf N04 (EPYC 3151, 4 Kerne). Testcontainer mit privatem Datenverzeichnis, Modelle ro (bzw. eigene Kopie), `OLLAMA_NOPRUNE=true`, FA=1, NUM_PARALLEL=1, MAX_LOADED_MODELS=1, Batch/UBatch 512. "Fork Standard" = Image ohne `OLLAMA_AUTO_OPTIMIZE=0` und ohne `GPU_AUTODETECT=0` (Entrypoint + Proxy auf 11434, Standardwerte der Nutzer); die Layer-Entscheidung hängt allerdings nicht von diesen Schaltern ab (siehe Ursache).
 
 ## 1. Kurzfazit
 
 1. **Ursache des 33/34-Befunds (Teil 1, belegt):** Das Fork-Image enthält `libggml-cuda.so` **doppelt** (`/usr/lib/ollama/libggml-cuda.so` und `/usr/lib/ollama/cuda_v12/libggml-cuda.so`); `llama-server` lädt beide, die GPU erscheint doppelt (`device_info: CUDA0` zweimal). Dadurch wird der mtmd-Worst-Case-Speicher der Vision-Projektion (`--mmproj`, auch bei reinen Textanfragen) dem GPU-Fit-Ziel mit **1261 MiB statt 24 MiB** (Stock) zugeschlagen: Ziel-Reserve 3156 MiB statt 1919 MiB bei qwen3.5:9b, der Fit streicht daraufhin Layer. Die zusätzliche Eingabe-Embedding-Platzierung auf der GPU (Fork-Patch, +545 MiB) verschärft das. Mit **ausgeblendeter Basis-Bibliothek** ist die Fit-Entscheidung identisch zu Stock (Ziel 1919 MiB, 34/34), ohne `num_gpu`. Die Overhead-Skalierung (`OLLAMA_LAYER_OVERHEAD_SCALE`), `OLLAMA_GPU_OVERHEAD`, Tier-Fitting und Dynamic-Pool sind für die 1-GPU-Entscheidung **nicht** ursächlich (Belege Abschnitt 2).
-2. **Gewinn bei voller GPU-Auslagerung (M60):** qwen3.5:9b Decode 15,4 -> 17,3 tok/s (f16, ctx 4096), bei ctx 16384 12,9 -> 17,3 (+34 %); Prefill +28 % bis +105 % je nach Kontext; bei KV q4_0 sind es im Erstlauf bis zu 4x (Messartefakt-Verdacht, siehe Abschnitt 3.1, Wiederholung läuft/ist eingearbeitet). Auf M10 ist der Decode-Gewinn klein (CPU-Layer kostet dort kaum Zeit): 5,3 -> 5,4 tok/s, Prefill +9 % bis +33 %. **Kein CUDA-OOM bei erzwungener Vollauslagerung** in 2x 5,7k-8k-Token-Prefill, außer olmo-3:7b f16 bei ctx 16384 (dort bricht nur der erzwungene Lauf mit HTTP 500/CUDA-OOM ab; Fork-Standard und Lib-Fix wählen 28/33 und laufen).
+2. **Gewinn bei voller GPU-Auslagerung (M60, qwen3.5:9b, Fork Standard im ruhigen Zweitlauf gegen Lib-Fix/`num_gpu=99`):** Decode f16 ctx 4096/8192/16384: 13,9 -> 17,3 (+24 %), 12,9 -> 17,3 (+35 %), 11,2 -> 17,3 (+55 %); KV q4_0: 13,9 -> 16,6 (+19 %), 13,5 -> 16,9 (+25 %), 12,7 -> 17,0 (+34 %). Prefill f16: +28 %, +55 %, +110 %; q4_0: +27 %, +28 %, +56 %. Der Gewinn wächst mit dem Kontext, weil der Fit bei größerem KV mehr Layer (bis zu 4 von 34) auf die CPU schiebt (30/34 bei f16/16k). qwen3.5:4b, mistral:7b, olmo-3:7b (q4_0) sind schon im Standard voll auf der GPU (olmo-3:7b f16 ctx 8192: 32/33, +15 % bis +24 % Decode bei voller Auslagerung). Auf M10 ist der Decode-Gewinn klein (der CPU-Layer kostet bei der langsamen GPU kaum Zeit): 5,3 -> 5,4 tok/s, Prefill +9 % bis +33 %. Der Erstlauf der q4_0-Zeilen mit CPU-Layer (2,2 bis 4,5 tok/s) war durch Parallellast auf N02 verfälscht und ist durch den Zweitlauf ersetzt. **Kein CUDA-OOM bei erzwungener Vollauslagerung** in 2x 5,7k-8k-Token-Prefill, außer olmo-3:7b f16 bei ctx 16384 (dort bricht nur der erzwungene Lauf mit HTTP 500/CUDA-OOM ab; Fork-Standard und Lib-Fix wählen 28/33 und laufen).
 3. **Die 'Ausgabeschicht' bleibt bei `num_gpu = n-1` auf der GPU** (Log: `offloading output layer to GPU` in allen Varianten n-1, n-2, n-3). Was bei `num_gpu = n-1` auf den Host wandert, ist das **Eingabe-Embedding (`token_embd`) plus Transformer-Layer 0**: Bonsai PTQ1_0 347 MiB = 265 MiB Embedding + 82 MiB Layer 0 (genau der Wert des Nutzers, 5705 -> 5358 MiB). Der echte Ausgabe-Tensor (`output.weight`) lässt sich nur per `LLAMA_ARG_OVERRIDE_TENSOR=output\.weight=CPU` auslagern (370 MiB bei PTQ1_0) und kostet auf M60 **-46 % Decode**.
 4. **Beste Variante: nur das Embedding auf dem Host lassen, alle Layer auf der GPU** (`LLAMA_INPUT_LAYER_GPU=0`, Stock-Verhalten): spart 265 MiB (PTQ1_0) bis 546 MiB (qwen3.5:9b) VRAM, **Decode/Prefill unverändert (-1 % bis -2 %), Greedy-md5 identisch zu 'alle auf GPU'**, max. Kontext M60 PTQ1_0 q4_0 75776 -> 88064 (+12k), PQ2_0 q4_0 22528 -> 36864 (+14k). `num_gpu=n-1` bringt noch etwas mehr Kontext (90112 / 40960), kostet aber -20 % bis -29 % Decode und ändert die Ausgabe (md5 != A bei 4 von 5 Modellen). Auf der Tesla ist die Auslagerung von Layer 0 also nicht zu empfehlen, nur das Embedding.
-
-**Status: Teil 'Ausgabeschicht/Embedding' für M10 läuft noch (siehe Abschnitt 8); die Matrix aus Abschnitt 3 (M10) ist vollständig.**
 
 ## 2. Ursache (Teil 2)
 
@@ -46,24 +44,24 @@ Zellen: `Layer / Decode tok/s / Prefill tok/s`. Decode = bestes von 2 (150 Token
 
 | Modell | ctx | KV | Fork Standard: Layer, Decode, Prefill | Fork Standard + num_gpu=99 | Fork + Lib-Fix | Stock 0.40.18 |
 |---|---|---|---|---|---|---|
-| mistral:7b | 8192 | f16 | 33/33 / 23.08 / 162.3 | 33/33 / 23.04 / 163.4 | 33/33 / 23.1 / 162.5 | 33/33 / 17.63 / 158.0 |
-| mistral:7b | 16384 | f16 | 33/33 / 23.15 / 152.2 | 33/33 / 23.21 / 151.8 | 33/33 / 22.58 / 150.9 | 33/33 / 18.22 / 148.9 |
-| mistral:7b | 8192 | q4_0 | 33/33 / 20.32 / 149.4 | 33/33 / 21.73 / 158.1 | 33/33 / 22.01 / 161.9 | 33/33 / 17.62 / 158.6 |
-| mistral:7b | 16384 | q4_0 | 33/33 / 21.82 / 148.9 | 33/33 / 13.21 / 149.4 | 33/33 / 21.81 / 149.8 | 33/33 / 17.65 / 147.6 |
-| olmo-3:7b | 8192 | f16 | 32/33 / 19.43 / 86.8 | 33/33 / 22.39 / 103.9 | 33/33 / 21.87 / 102.9 | 33/33 / 17.99 / 100.9 |
-| olmo-3:7b | 16384 | f16 | 28/33 / 15.46 / 53.5 | FEHLER (CUDA-OOM beim Laden/Lauf) | 28/33 / 13.78 / 52.9 | 28/33 / 1.99 / 38.7 |
-| olmo-3:7b | 8192 | q4_0 | 33/33 / 21.29 / 137.4 | 33/33 / 21.13 / 137.8 | 33/33 / 21.39 / 137.9 | 33/33 / 17.21 / 137.2 |
-| olmo-3:7b | 16384 | q4_0 | 33/33 / 10.06 / 137.3 | 33/33 / 21.46 / 133.4 | 33/33 / 21.32 / 138.0 | 33/33 / 17.32 / 137.4 |
-| qwen3.5:4b | 8192 | f16 | 34/34 / 25.67 / 278.9 | 34/34 / 25.67 / 278.2 | 34/34 / 25.69 / 277.8 | 34/34 / 21.03 / 262.3 |
-| qwen3.5:4b | 8192 | q4_0 | 34/34 / 24.28 / 273.7 | 34/34 / 21.63 / 273.7 | 34/34 / 24.62 / 278.1 | 34/34 / 20.14 / 273.6 |
-| qwen3.5:9b | 4096 | f16 | 33/34 / 15.38 / 119.8 | 34/34 / 17.31 / 153.4 | 34/34 / 17.34 / 153.9 | 34/34 / 7.92 / 139.1 |
-| qwen3.5:9b | 8192 | f16 | 32/34 / 14.07 / 99.1 | 34/34 / 17.32 / 154.2 | 34/34 / 17.31 / 153.5 | 34/34 / 7.71 / 141.3 |
-| qwen3.5:9b | 16384 | f16 | 30/34 / 12.9 / 74.7 | 34/34 / 17.3 / 153.5 | 34/34 / 16.96 / 151.8 | 34/34 / 8.5 / 138.1 |
-| qwen3.5:9b | 4096 | q4_0 | 33/34 / 4.13 / 115.3 | 34/34 / 16.53 / 151.6 | 34/34 / 16.64 / 152.6 | 34/34 / 13.85 / 152.1 |
-| qwen3.5:9b | 8192 | q4_0 | 33/34 / 4.55 / 100.0 | 34/34 / 11.37 / 139.5 | 34/34 / 16.86 / 153.4 | 34/34 / 13.77 / 151.4 |
-| qwen3.5:9b | 16384 | q4_0 | 32/34 / 2.2 / 95.0 | 34/34 / 15.37 / 152.3 | 34/34 / 16.64 / 151.0 | 34/34 / 13.78 / 151.2 |
+| mistral:7b | 8192 | f16 | 33/33 / 23.0 / 162.5 | 33/33 / 22.99 / 162.2 | 33/33 / 23.1 / 162.5 | 33/33 / 17.63 / 158.0 |
+| mistral:7b | 16384 | f16 | 33/33 / 22.97 / 151.8 | 33/33 / 23.04 / 151.4 | 33/33 / 22.58 / 150.9 | 33/33 / 18.22 / 148.9 |
+| mistral:7b | 8192 | q4_0 | 33/33 / 21.97 / 161.4 | 33/33 / 21.96 / 161.6 | 33/33 / 22.01 / 161.9 | 33/33 / 17.62 / 158.6 |
+| mistral:7b | 16384 | q4_0 | 33/33 / 22.04 / 150.3 | 33/33 / 22.01 / 150.5 | 33/33 / 21.81 / 149.8 | 33/33 / 17.65 / 147.6 |
+| olmo-3:7b | 8192 | f16 | 32/33 / 18.08 / 85.8 | 33/33 / 22.2 / 103.9 | 33/33 / 21.87 / 102.9 | 33/33 / 17.99 / 100.9 |
+| olmo-3:7b | 16384 | f16 | 28/33 / 13.83 / 53.1 | FEHLER (CUDA-OOM beim Laden/Lauf) | 28/33 / 13.78 / 52.9 | 28/33 / 1.99 / 38.7 |
+| olmo-3:7b | 8192 | q4_0 | 33/33 / 21.6 / 139.6 | 33/33 / 21.62 / 139.5 | 33/33 / 21.39 / 137.9 | 33/33 / 17.21 / 137.2 |
+| olmo-3:7b | 16384 | q4_0 | 33/33 / 21.57 / 139.4 | 33/33 / 21.61 / 139.2 | 33/33 / 21.32 / 138.0 | 33/33 / 17.32 / 137.4 |
+| qwen3.5:4b | 8192 | f16 | 34/34 / 25.01 / 278.7 | 34/34 / 25.04 / 278.5 | 34/34 / 25.69 / 277.8 | 34/34 / 21.03 / 262.3 |
+| qwen3.5:4b | 8192 | q4_0 | 34/34 / 25.05 / 277.8 | 34/34 / 24.81 / 279.1 | 34/34 / 24.62 / 278.1 | 34/34 / 20.14 / 273.6 |
+| qwen3.5:9b | 4096 | f16 | 33/34 / 13.93 / 120.0 | 34/34 / 17.03 / 153.6 | 34/34 / 17.34 / 153.9 | 34/34 / 7.92 / 139.1 |
+| qwen3.5:9b | 8192 | f16 | 32/34 / 12.85 / 99.0 | 34/34 / 17.04 / 153.8 | 34/34 / 17.31 / 153.5 | 34/34 / 7.71 / 141.3 |
+| qwen3.5:9b | 16384 | f16 | 30/34 / 11.17 / 73.3 | 34/34 / 17.11 / 153.8 | 34/34 / 16.96 / 151.8 | 34/34 / 8.5 / 138.1 |
+| qwen3.5:9b | 4096 | q4_0 | 33/34 / 13.93 / 119.9 | 34/34 / 16.84 / 153.5 | 34/34 / 16.64 / 152.6 | 34/34 / 13.85 / 152.1 |
+| qwen3.5:9b | 8192 | q4_0 | 33/34 / 13.49 / 119.7 | 34/34 / 16.84 / 153.5 | 34/34 / 16.86 / 153.4 | 34/34 / 13.77 / 151.4 |
+| qwen3.5:9b | 16384 | q4_0 | 32/34 / 12.66 / 98.5 | 34/34 / 16.86 / 153.7 | 34/34 / 16.64 / 151.0 | 34/34 / 13.78 / 151.2 |
 
-Hinweise: (a) Der Erstlauf der N02-Zeilen 'Fork Standard' lief teilweise parallel zu anderen Tests auf dem zweiten Chip desselben Hosts (4 CPU-Kerne); besonders die q4_0-Zeilen mit CPU-Layer (qwen3.5:9b 2,2 bis 4,5 tok/s, auf M10 dagegen 5,3) sind verdächtig. Ein ruhiger Zweitlauf von 'Fork Standard' läuft (`raw/n02/rerun/`); sobald er vollständig ist, ersetzen seine Werte diese Spalte (Stand dieses Berichts: Zweitlauf noch nicht vollständig, Tabelle zeigt den Erstlauf). (b) Stock ist auf M60 bei f16-KV langsamer als der Fork (qwen3.5:9b 7,7 gegen 17,3 tok/s): Stock hat keine Maxwell-Kernel; das ist ein Vorteil des Forks und kein Fehler der Messung. (c) olmo-3:7b f16 ctx 16384: erzwungenes `num_gpu=99` bricht ab (HTTP 500, CUDA-OOM); der Fit (Standard wie Lib-Fix) wählt 28/33 und läuft stabil.
+Hinweise: (a) Die Spalte 'Fork Standard' stammt aus einem ruhigen Zweitlauf (`raw/n02/rerun/`, nichts anderes auf N02 aktiv); der Erstlauf lief teils parallel zu Tests auf dem zweiten Chip (4 CPU-Kerne gemeinsam) und lieferte für q4_0 mit CPU-Layer verfälschte 2,2 bis 4,5 tok/s (Zweitlauf 12,7 bis 13,9). Die f16-Werte des Zweitlaufs liegen 7 bis 13 % unter dem Erstlauf (z. B. 13,9 gegen 15,4); die Streuung zwischen Läufen mit CPU-Layer beträgt also etwa 10 %. Stand: Zweitlauf eingearbeitet. (b) Stock ist auf M60 bei f16-KV langsamer als der Fork (qwen3.5:9b 7,7 gegen 17,3 tok/s): Stock hat keine Maxwell-Kernel; das ist ein Vorteil des Forks und kein Fehler der Messung. (c) olmo-3:7b f16 ctx 16384: erzwungenes `num_gpu=99` bricht ab (HTTP 500, CUDA-OOM); der Fit (Standard wie Lib-Fix) wählt 28/33 und läuft stabil.
 
 ### 3.2 M10 (N04, ein Chip von `ollama-m10`)
 
@@ -204,15 +202,15 @@ Backend-Sampling bringt 2-6 % Decode in A/B/C; bei D (Ausgabetensor auf der CPU)
 
 | Fall | M60 | M10 |
 |---|---|---|
-| Nur Embedding auf Host (`LLAMA_INPUT_LAYER_GPU=0`) | lohnt sich fast immer: -1 % bis -2 % Tempo, md5 gleich, +12k..+14k Kontext (Bonsai) | siehe Abschnitt 8 |
-| `num_gpu = n-1` (Embedding + Layer 0) | nur wenn Kontext vor Tempo geht: -20..-29 % Decode, md5 ändert sich | siehe Abschnitt 8 |
-| `output.weight` auf CPU | nein (-42..-52 % Decode) | siehe Abschnitt 8 |
+| Nur Embedding auf Host (`LLAMA_INPUT_LAYER_GPU=0`) | lohnt sich fast immer: -1 % bis -2 % Tempo, md5 gleich, +12k..+14k Kontext (Bonsai) | lohnt sich: 0 % bis -1 % Tempo, md5 gleich (Bonsai, 100 Token); Kontextgewinn nicht gemessen (nur A/B), VRAM-Ersparnis identisch (265 bis 322 MiB) |
+| `num_gpu = n-1` (Embedding + Layer 0) | nur wenn Kontext vor Tempo geht: -20..-29 % Decode, md5 ändert sich | mäßig: Decode 0 % bis -6 %, Prefill -1 % bis -8 %, +14k (PTQ1_0: 77824 -> 92160) bzw. +18k (PQ2_0: 24576 -> 43008) Kontext; md5 bei qwen3.5:9b/mistral:7b ändert sich, bei Bonsai (100 Token) nicht. Auf M10 vertretbar, wenn Kontext knapp ist |
+| `output.weight` auf CPU | nein (-42..-52 % Decode) | nur bei Bedarf: Decode -5 % bis -11 % (Bonsai), Prefill -1 % bis -3 %; spart 370/449 MiB |
 | tied-Embedding-Modelle (qwen3.5:4b) | bringt nichts (66 MiB) | -- |
 | Blackwell/schnelle GPU (Nutzer) | Bei x1-PCIe und langsamer CPU hier nicht übertragbar; die Messung des Nutzers (Decode unverändert, Prefill-Spill vermieden) betrifft den Compute-Buffer-Spill, den es auf Tesla nicht gibt | -- |
 
 ## 8. M10 (N04): Embedding/Ausgabeschicht/Layer 0 (Bonsai PTQ1_0/PQ2_0, qwen3.5:9b, mistral:7b)
 
-Messung auf einem M10-Chip (Prefill ~1000 Token statt 2000 wegen ~14 tok/s, Decode 100 Token, 3 Läufe, Median, ctx 8192, KV q4_0, `LLAMA_ARG_FIT=off`, `BACKEND_SAMPLING=1`).
+Messung auf einem M10-Chip (Prefill ~1000 Token statt 2000 wegen ~14 tok/s, Decode 100 Token, 3 Läufe, Median, ctx 8192, KV q4_0, `LLAMA_ARG_FIT=off`, `BACKEND_SAMPLING=1`). Auf der langsamen M10-GPU (PTQ1_0 2,6 tok/s) fällt die CPU-Arbeit kaum ins Gewicht; die CPU-Varianten kosten dort nur 1 % bis 11 %. Wegen des Zeitaufwands (Prefill 4k Token ca. 5 min) wurde die Kontextsuche auf M10 nur für A und B gemacht; C und die Backend-Sampling-Variante sind auf M10 nicht gemessen.
 
 | Modell | Konfiguration | Layer GPU | CUDA-Modellpuffer MiB | Decode tok/s (Median von 3) | Prefill tok/s (~2000 Tok) | Greedy-md5 (150 Tok) |
 |---|---|---|---|---|---|---|
@@ -231,11 +229,14 @@ Messung auf einem M10-Chip (Prefill ~1000 Token statt 2000 wegen ~14 tok/s, Deco
 
 ### 8.1 Maximaler Kontext M10
 
-Wegen der Rechenzeit (Prefill von 4272 Token dauert auf dem M10 ca. 5 min je Lauf) wird bei den Bisektions-Probes nach 240 s ohne Fehler als bestanden gewertet (Laden und etwa 3300 Token ohne CUDA-OOM, nur Probes); der Endwert ist wie auf M60 mit 3 vollen Läufen verifiziert.
+Wegen der Rechenzeit (Prefill von 4272 Token dauert auf dem M10 ca. 5 min je Lauf) wird bei den Bisektions-Probes nach 240 s ohne Fehler als bestanden gewertet ('early pass': Laden und etwa 3300 von 4127 Token ohne CUDA-OOM, nur Probes); der Endwert ist wie auf M60 mit 3 vollen Läufen (je 4127 Token) verifiziert. Referenz Agent K (M10, Prompt ~1500 Token, Lauf): PTQ1_0 q4_0 77824 (hier A: 77824, gleich), PQ2_0 q4_0 22528 (hier A: 24576).
 
 | Modell | Konfiguration | max. Kontext ohne CUDA-OOM (3 Läufe verifiziert) | erster Fehlschlag | Gewinn gegen A |
 |---|---|---|---|---|
+| bonsai-pq2 | A alle Layer GPU | 24576 | 26624 |  |
+| bonsai-pq2 | B num_gpu=n-1 | 43008 | 45056 | +18432 (+75 %) |
 | bonsai-ptq1 | A alle Layer GPU | 77824 | 79872 |  |
+| bonsai-ptq1 | B num_gpu=n-1 | 92160 | 94208 | +14336 (+18 %) |
 
 ## 9. Methodik und bekannte Einschränkungen
 
@@ -244,4 +245,4 @@ Wegen der Rechenzeit (Prefill von 4272 Token dauert auf dem M10 ca. 5 min je Lau
 * Prefill-Werte der ersten Tabelle sind 'bestes von 2' (Agent T bzw. `lay.py`), die der Ausgabeschicht-Tabellen Mediane von 3.
 * 'Fork Standard' wurde mit Proxy/Autodetect (Standardwerte) getestet; OLLAMA_FLASH_ATTENTION=1 war gesetzt (Produktionsstand). Ohne diese Variable wählt der Entrypoint auf Maxwell FA=0.
 * Offen/nicht getestet: Multi-GPU-Pools mit ausgeblendeter Basis-Bibliothek, `Dockerfile.cuda13-rtx`, Modelfile-Variante von `num_gpu`, das Verhalten von `num_gpu=n-1` **mit** aktivem Fit (nicht geprüft; der Nutzer berichtet, dass der Fit dann alle Layer zurückholt).
-* Aufräumen: Testcontainer `lay-*`, `stk-*` und alle Testdaten (`/tmp/layers`, `/tmp/stk`, Bonsai-Kopien) werden nach Abschluss aller Läufe entfernt (noch nicht geschehen: Messungen laufen).
+* Aufräumen: Testcontainer `lay-*`, `stk-*` und alle Testdaten (`/tmp/layers`, `/tmp/stk`, Bonsai-Kopien) wurden am Ende entfernt.
