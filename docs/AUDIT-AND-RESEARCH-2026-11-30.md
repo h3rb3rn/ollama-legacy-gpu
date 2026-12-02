@@ -331,3 +331,12 @@ F1: R=4 rows with 4 warps in the MAXWELL MMVQ table is bit-identical (greedy md5
 The gate (>= 1.05x on M60 and M10) is missed and the M10 result is inconsistent; the patch stays an opt-in (`GGML_CUDA_MWP_STD_R4=1`, default off) in docs/evidence, not part of the series. N02 measurements were noisy (shared 4 cores with production load).
 F2: no cuBLAS GEMM algorithm (DEFAULT, 0..23) beats the default cublasSgemm for the dequantised prefill on M60/M10 (best 1.07x, within noise; ALGO6 slower at pp2048; 0 and 14-23 are rejected on cc 5.2). No patch.
 Evidence: docs/evidence/rejected-std-mmvq-r4-cublas-algo-RESULT.md, docs/evidence/020-maxwell-std-mmvq-r4-optin.patch.
+
+## Addendum 2026-12-02: single-GPU matrix (model + KV cache fully in one GPU)
+
+Decode does not depend on the KV type or the configured context (ctx 2048-16384, f16/q8_0/q4_0: differences under 5 %, filled context 150-2000 tokens; deep-context decode not measured). The KV type decides the maximum context.
+KV per 1000 tokens for Bonsai: f16 ~65 MiB, q8_0 ~35 MiB, q4_0 ~19 MiB. Maximum context on an 8 GiB chip (checked with a real prefill): Bonsai PTQ1_0 q4_0 65-78k / q8_0 41-45k / f16 25k; PQ2_0 q4_0 20-22k / q8_0 12-13k / f16 7k; qwen3.5:9b q4_0 ~82k / q8_0 49-51k / f16 33-35k.
+Loading alone overestimates the usable context by 5-25 % (PQ2_0 f16 at 8192 and q8_0 at 16384 load but hit CUDA OOM in the first prefill).
+Single chip decode (tok/s): M10 PTQ1_0 2.7 / PQ2_0 3.8; M60 8.0 / 10.3; RTX 2060 34 / 23.7 (solo); RTX 3060 39-42 / 31-33. One M60 chip (10.3) is as fast as the 4xM60 pool (11.1) and the 2xM60 pair (10.9); one M10 chip (PQ2_0 3.8) is faster than the 4xM10 pool (2.9).
+Several single instances scale linearly: 4 M10 chips with PTQ1_0 10.9 tok/s in total (3.98x), qwen3.5:9b 25.5; 2 M60 chips 16.9 (2.0x). Simultaneous loading is slower (4 M10: 125 s instead of 35 s; 2 M60: 70 s instead of 34 s: shared x1 port).
+gpt-oss:20b fits on neither RTX 2060 nor 3060 (13.8 GB buffer, CUDA OOM). Caveat: the 4-core hosts are a risk with many instances (CPU). Evidence: docs/evidence/single-gpu/RESULT.md.
