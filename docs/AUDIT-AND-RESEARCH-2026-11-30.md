@@ -330,7 +330,7 @@ N02 `ollama-m60-pool` and `ollama-m60-gpu4..11`. All healthy, GPUs detected. N06
 F1: R=4 rows with 4 warps in the MAXWELL MMVQ table is bit-identical (greedy md5, perplexity -b 1 -ub 1; R=4 with 1 warp is not: the reduction order changes). Speed against layer 013: M60 qwen3.5:9b 1.047x, gpt-oss:20b 1.015x; M10 qwen3.5:9b 1.14x but qwen3.5:4b 0.88x.
 The gate (>= 1.05x on M60 and M10) is missed and the M10 result is inconsistent; the patch stays an opt-in (`GGML_CUDA_MWP_STD_R4=1`, default off) in docs/evidence, not part of the series. N02 measurements were noisy (shared 4 cores with production load).
 F2: no cuBLAS GEMM algorithm (DEFAULT, 0..23) beats the default cublasSgemm for the dequantised prefill on M60/M10 (best 1.07x, within noise; ALGO6 slower at pp2048; 0 and 14-23 are rejected on cc 5.2). No patch.
-Evidence: docs/evidence/rejected-std-mmvq-r4-cublas-algo-RESULT.md, docs/evidence/020-maxwell-std-mmvq-r4-optin.patch.
+Evidence: docs/evidence/rejected-std-mmvq-r4-cublas-algo-RESULT.md, docs/evidence/std-mmvq-r4-optin.patch.
 
 ## Addendum 2026-12-02: single-GPU matrix (model + KV cache fully in one GPU)
 
@@ -340,3 +340,11 @@ Loading alone overestimates the usable context by 5-25 % (PQ2_0 f16 at 8192 and 
 Single chip decode (tok/s): M10 PTQ1_0 2.7 / PQ2_0 3.8; M60 8.0 / 10.3; RTX 2060 34 / 23.7 (solo); RTX 3060 39-42 / 31-33. One M60 chip (10.3) is as fast as the 4xM60 pool (11.1) and the 2xM60 pair (10.9); one M10 chip (PQ2_0 3.8) is faster than the 4xM10 pool (2.9).
 Several single instances scale linearly: 4 M10 chips with PTQ1_0 10.9 tok/s in total (3.98x), qwen3.5:9b 25.5; 2 M60 chips 16.9 (2.0x). Simultaneous loading is slower (4 M10: 125 s instead of 35 s; 2 M60: 70 s instead of 34 s: shared x1 port).
 gpt-oss:20b fits on neither RTX 2060 nor 3060 (13.8 GB buffer, CUDA OOM). Caveat: the 4-core hosts are a risk with many instances (CPU). Evidence: docs/evidence/single-gpu/RESULT.md.
+
+## Addendum 2026-12-02: layer 020, quantised MMQ for MoE prefill on Maxwell (opt-in)
+
+Upstream `ggml_cuda_should_use_mmq` returns false for every card below Pascal. Layer 020 allows MMQ for MoE (`n_experts > 0`) on cc >= 5.0 only with `GGML_CUDA_MMQ_MOE_MAXWELL=1` (default off) and only for prefill batches (`ne11 >= 8`, override `GGML_CUDA_MMQ_MOE_MAXWELL_MIN_NE11`); decode is bit-identical to the switch off (md5 on M10 and M60).
+qwen3.6:35b Q4_K_M, 4 chips, production batch (-b 512 -ub 512): 4x M10 pp512 85 -> 103 (1.22x), pp2048 83 -> 212 (2.57x); 4x M60 pp512 181 -> 273, pp2048 176 -> 545 (3.1x). tg unchanged within +-4 %.
+The gain grows with the number of 512-token ubatches per prompt (1 ubatch 1.22x, 2 1.90x, 4 2.57x on M10); likely cause (from the code, not profiled): the cuBLAS path of `ggml_cuda_mul_mat_id` copies `ids` to the host and synchronises the stream twice per MoE matmul, which prevents consecutive batches from overlapping across the chips. A follow-up could remove that synchronisation for all models.
+Quality: perplexity +0.14 % (M10), +0.09 % (M60); greedy text diverges after ~20-30 tokens on long prompts (Q8_1 instead of F32 activations), hence default off. MMQ for dense types (Q4_K..Q8_0) on Maxwell is slower (0.62x M10, 0.72x M60): not adopted.
+Evidence: docs/evidence/layer-020-moe-mmq-RESULT.md.
