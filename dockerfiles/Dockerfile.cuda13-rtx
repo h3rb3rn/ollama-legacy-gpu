@@ -173,6 +173,9 @@ RUN mkdir -p /runtime \
     && find /src/build/llama-server-cuda_v13/bin -maxdepth 1 \( -type f -o -type l \) \
        -exec cp -P {} /runtime/ \; \
     && find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnccl.so*' -exec cp -P {} /runtime/cuda_v13/ \; 2>/dev/null || true \
+    # one CUDA backend only: the copy next to the base libraries made the GPU register twice, put the multimodal projector worst case
+    # into the fit target (1261 instead of 24 MiB) and left a layer on the CPU of an 8 GiB card (stock offloads all)
+    && rm -f /runtime/libggml-cuda.so \
     && ls -lh /runtime/ /runtime/cuda_v13/
 
 # Go patches — applied before go build:
