@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 2f466e2e4..f625969c8 100644
+index 0007fa18f..124201df7 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
 @@ -260,7 +260,13 @@ extern "C" {
@@ -495,7 +495,7 @@ index ca36d1369..701cbc8c3 100644
  GGML_API size_t quantize_q4_1(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
  GGML_API size_t quantize_q5_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 3389dcd63..6af5d8a10 100644
+index c616fa39b..33501dddd 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
 @@ -691,6 +691,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
@@ -554,7 +554,7 @@ index 3389dcd63..6af5d8a10 100644
          case GGML_FTYPE_MOSTLY_Q5_0:          wtype = GGML_TYPE_Q5_0;  break;
          case GGML_FTYPE_MOSTLY_Q5_1:          wtype = GGML_TYPE_Q5_1;  break;
          case GGML_FTYPE_MOSTLY_Q8_0:          wtype = GGML_TYPE_Q8_0;  break;
-@@ -8078,7 +8113,11 @@ size_t ggml_quantize_chunk(
+@@ -8162,7 +8197,11 @@ size_t ggml_quantize_chunk(
  
      switch (type) {
          case GGML_TYPE_Q1_0:    result = quantize_q1_0   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
@@ -611,7 +611,7 @@ index 1a57b608e..3de43570a 100644
      }
  
 diff --git a/include/llama.h b/include/llama.h
-index 7122143e5..c4542a246 100644
+index 9cc17a82b..cb9bef622 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -159,6 +159,10 @@ extern "C" {
@@ -626,10 +626,10 @@ index 7122143e5..c4542a246 100644
          LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
      };
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 5d3274a97..11d496fe7 100644
+index 808fb44d8..ad597f9c2 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -42,6 +42,12 @@ const char * llama_ftype_name(llama_ftype ftype) {
+@@ -41,6 +41,12 @@ const char * llama_ftype_name(llama_ftype ftype) {
          case LLAMA_FTYPE_MOSTLY_Q1_0:      name = LLAMA_FTYPE_PREFIX "Q1_0"; break;
          case LLAMA_FTYPE_MOSTLY_Q2_0:      name = LLAMA_FTYPE_PREFIX "Q2_0"; break;
          case LLAMA_FTYPE_MOSTLY_F8_E4M3:   name = LLAMA_FTYPE_PREFIX "F8_E4M3"; break;
@@ -642,7 +642,7 @@ index 5d3274a97..11d496fe7 100644
          case LLAMA_FTYPE_MOSTLY_Q4_0:      name = LLAMA_FTYPE_PREFIX "Q4_0"; break;
          case LLAMA_FTYPE_MOSTLY_Q4_1:      name = LLAMA_FTYPE_PREFIX "Q4_1"; break;
          case LLAMA_FTYPE_MOSTLY_Q5_0:      name = LLAMA_FTYPE_PREFIX "Q5_0"; break;
-@@ -877,6 +883,9 @@ llama_model_loader::llama_model_loader(
+@@ -867,6 +873,9 @@ llama_model_loader::llama_model_loader(
              case GGML_TYPE_Q1_0:    ftype = LLAMA_FTYPE_MOSTLY_Q1_0;    break;
              case GGML_TYPE_Q2_0:    ftype = LLAMA_FTYPE_MOSTLY_Q2_0;    break;
              case GGML_TYPE_F8_E4M3: ftype = LLAMA_FTYPE_MOSTLY_F8_E4M3; break;
@@ -653,21 +653,21 @@ index 5d3274a97..11d496fe7 100644
                  {
                      LLAMA_LOG_WARN("%s: unknown type %s\n", __func__, ggml_type_name(type_max));
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index 0515756dc..2b75763f0 100644
+index fd85c0f40..ddb03b1c3 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
-@@ -484,7 +484,10 @@ static ggml_type tensor_type_fallback(quantize_state_impl & qs, const ggml_tenso
-             case GGML_TYPE_IQ3_XXS:
-             case GGML_TYPE_IQ3_S:   // types on the right: block size 32
-             case GGML_TYPE_IQ4_XS:  return_type = GGML_TYPE_IQ4_NL; break;
-+            case GGML_TYPE_Q1_0:    return_type = GGML_TYPE_PQ1_0;  break;
-             case GGML_TYPE_Q2_0:
-+            case GGML_TYPE_PTQ1_0:
-+            case GGML_TYPE_PQ2_0:
-             case GGML_TYPE_Q2_K:
-             case GGML_TYPE_Q3_K:
-             case GGML_TYPE_TQ1_0:
-@@ -620,7 +623,7 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type
+@@ -453,7 +453,10 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
+         case GGML_TYPE_IQ3_XXS:
+         case GGML_TYPE_IQ3_S:
+         case GGML_TYPE_IQ4_XS: return GGML_TYPE_IQ4_NL;
++        case GGML_TYPE_Q1_0:   return GGML_TYPE_PQ1_0;
+         case GGML_TYPE_Q2_0:
++        case GGML_TYPE_PTQ1_0:
++        case GGML_TYPE_PQ2_0:
+         case GGML_TYPE_Q2_K:
+         case GGML_TYPE_Q3_K:
+         case GGML_TYPE_TQ1_0:
+@@ -584,7 +587,7 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type
              else if (ftype == LLAMA_FTYPE_MOSTLY_IQ3_XXS) {
                  new_type = GGML_TYPE_IQ3_S;
              }
@@ -676,7 +676,7 @@ index 0515756dc..2b75763f0 100644
                  new_type = GGML_TYPE_Q4_K;
              }
          }
-@@ -974,6 +977,9 @@ ggml_type llama_ftype_get_default_type(llama_ftype ftype) {
+@@ -3103,6 +3106,9 @@ ggml_type llama_ftype_get_default_type(const llama_ftype ftype) {
          case LLAMA_FTYPE_ALL_F32:     return GGML_TYPE_F32;
          case LLAMA_FTYPE_MOSTLY_Q1_0: return GGML_TYPE_Q1_0;
          case LLAMA_FTYPE_MOSTLY_Q2_0: return GGML_TYPE_Q2_0;
@@ -686,8 +686,8 @@ index 0515756dc..2b75763f0 100644
  
          case LLAMA_FTYPE_MOSTLY_MXFP4_MOE: return GGML_TYPE_MXFP4;
  
-@@ -1210,6 +1216,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
-             metadata[i].target_type = tensor->type;
+@@ -3360,6 +3366,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+                 __func__, metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type));
          }
  
 +        // PQ2_0 and PTQ1_0 weights are only valid in the Hadamard-rotated basis
@@ -698,4 +698,4 @@ index 0515756dc..2b75763f0 100644
 +
          metadata[i].requires_imatrix = tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
  
-         if (params->imatrix) {
+         if (params->imatrix) { metadata[i].remapped_imatrix_name = remap_imatrix(tensor->name, mapped); }

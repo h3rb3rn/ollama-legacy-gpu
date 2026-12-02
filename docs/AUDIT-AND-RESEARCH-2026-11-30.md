@@ -391,3 +391,9 @@ The image drops the duplicate `libggml-cuda.so`. Rolled out on N02 (pool and 8 s
 Measured after the rollout on a single M60 chip: qwen3.5:9b 34/34 layers on the GPU, decode 19.3 tok/s (before 33/34 and 15-17), prefill 74.8; qwen3.5:4b unchanged (29.8 tok/s, it fitted already). Single RTX 2060: greedy md5 identical, decode 49.7 against 49.3 tok/s.
 3 RTX (qwen3.6:35b, 2 runs per image, deterministic): the md5 differs from the previous image (`76161ee9d6d1` against `32090d3f3b90`) because the layer split changed: weights per GPU 3341/8567/8268 MiB before, 4311/7596/8268 MiB now (smaller fit reserve like stock, ~1 GB of layers moved to CUDA0, another GPU generation), decode 93.9 against 91.8 tok/s (-2 %, noise). The output on the same hardware is deterministic per image; stock-like placement is the intended behaviour.
 Test pitfall: a test container on GPUs that a production instance reloads at the same moment gives HTTP 500; stop the production container for the duration of the test.
+
+## Addendum 2026-12-02: port of the series to Ollama v0.40.19 (llama.cpp b12734)
+
+Ollama v0.40.19 pins llama.cpp b12734 (v0.40.18: b12651). The first build failed fail-closed at `001-types.patch` (`src/llama-quant.cpp` was refactored: the fallback table moved into `fallback_type_for()` and the default-type switch into `llama_ftype_get_default_type()`).
+Ported: 001 (the three Bonsai fallback cases and the three ftype cases now live in the new functions) and 004 (the AMD CDNA config hunk dropped: upstream rewrote that file and the images are NVIDIA only). Patches 002, 003 and 005-020 apply unchanged to b12734; a fresh worktree of b12734 takes the whole series (42 files).
+The b12651 versions of 001 and 004 are kept in docs/evidence/b12651-series/ (for a build of Ollama v0.40.18 or older).
