@@ -41,6 +41,9 @@ OLLAMA_BACKEND_URL="http://localhost:${OLLAMA_INTERNAL_PORT}"
 if [[ "$AUTODETECT" == "1" ]] && [[ -x "$DETECT_SCRIPT" ]]; then
     echo "[entrypoint] Running GPU auto-detection..."
     DETECT_RC=0
+    # remember what the operator set on purpose; gpu-detect and the per-load pool logic only fill defaults and never override these
+    [[ -n "${OLLAMA_KV_CACHE_TYPE:-}" ]] && export OLLAMA_KV_CACHE_TYPE_EXPLICIT="$OLLAMA_KV_CACHE_TYPE"
+    [[ -n "${OLLAMA_FLASH_ATTENTION:-}" ]] && export OLLAMA_FLASH_ATTENTION_EXPLICIT="$OLLAMA_FLASH_ATTENTION"
     "$DETECT_SCRIPT" "$CONFIG_FILE" 2>&1 || DETECT_RC=$?
     if [[ "$DETECT_RC" == "3" ]]; then
         echo "[entrypoint] FATAL: no visible GPU is supported by this image (see gpu-detect output)." >&2
