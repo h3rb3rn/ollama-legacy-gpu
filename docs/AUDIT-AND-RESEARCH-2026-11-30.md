@@ -359,3 +359,9 @@ Reason: the hosts' RAM is the only cache (SATA SSDs, no NVMe); after a reboot (N
 Greedy md5 (seed 1, temperature 0, 100 tokens, 3 prompts): M60 chip, 23 models: 69 of 69 identical (also with `LLAMA_ARG_BACKEND_SAMPLING=1`); RTX 2060, 24 models incl. deepseek-r1:14b: 72 of 72 identical. gpt-oss:20b does not fit a 12 GiB chip (same CUDA OOM before and after); Kolibri (44 GiB) and models beyond 12 GiB not covered.
 Against stock Ollama 0.35.0 (not the same engine version as the fork base 0.40.18): only 15 of 66 prompts match on M60; prompt token counts are equal, texts diverge mid-sentence (numerics, not template). A stock reference of the same version (0.40.18) is needed to separate engine-version from fork-kernel differences.
 Side note: Apertus-8B repeats itself on both chips in old and new image (not a regression). Evidence: docs/evidence/regression/RESULT.md.
+
+## Addendum 2026-12-02: removing the host synchronisation in mul_mat_id (rejected)
+
+The cuBLAS path of `ggml_cuda_mul_mat_id` needs `tokens_per_expert` on the host to launch one GEMM per expert, so the host thread waits for the GPU and the layer split works GPU after GPU. A GPU-side count/sort kernel (one synchronisation instead of two, bit-identical: greedy md5 and perplexity -b 512 equal) gives 1.02x on M10 (pp512/pp2048), 0.99x for gpt-oss:20b, 1.08-1.57x (best against best 1.13x) on M60 with noisy neighbours.
+Concurrency (nvidia-smi sampling, sum of active GPUs on 4x M10): 0.96 switch off, 0.98 with the fix, 1.69 with the MMQ path of layer 020: the host loop costs only 3.6 % of the function time on M10; the real difference is that the MMQ path submits work asynchronously.
+Not adopted (gate 1.15x missed). Structural alternative not attempted: one worker thread per device in the CUDA backend. Evidence: docs/evidence/sync/.
