@@ -348,3 +348,8 @@ qwen3.6:35b Q4_K_M, 4 chips, production batch (-b 512 -ub 512): 4x M10 pp512 85 
 The gain grows with the number of 512-token ubatches per prompt (1 ubatch 1.22x, 2 1.90x, 4 2.57x on M10); likely cause (from the code, not profiled): the cuBLAS path of `ggml_cuda_mul_mat_id` copies `ids` to the host and synchronises the stream twice per MoE matmul, which prevents consecutive batches from overlapping across the chips. A follow-up could remove that synchronisation for all models.
 Quality: perplexity +0.14 % (M10), +0.09 % (M60); greedy text diverges after ~20-30 tokens on long prompts (Q8_1 instead of F32 activations), hence default off. MMQ for dense types (Q4_K..Q8_0) on Maxwell is slower (0.62x M10, 0.72x M60): not adopted.
 Evidence: docs/evidence/layer-020-moe-mmq-RESULT.md.
+
+## Addendum 2026-12-02: page-cache warm-up after a reboot
+
+`scripts/model-cache-warm.sh <models-dir> <model:tag>...` reads the blobs of the listed models (manifest lookup for registry and hf.co names) into the page cache at boot (systemd oneshot, nice 19, idle IO class), installed on N02, N04 and N11 as `model-cache-warm.service` (enabled).
+Reason: the hosts' RAM is the only cache (SATA SSDs, no NVMe); after a reboot (N11 on 2026-12-01) the first load otherwise reads cold from disk. N04: qwen3.6:35b, qwen3.5:9b, qwen3.8:27b-q4_K_M, gpt-oss:20b; N02: qwen3.6:35b, qwen3.5:9b, qwen3.8:27b, gpt-oss:20b; N11: qwen3.6:35b, qwen3.5:9b.
