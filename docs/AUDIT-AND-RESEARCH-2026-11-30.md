@@ -324,3 +324,10 @@ Checks before the rollout (N11, 4x M10, image 6705ffee against 42e4e0af): greedy
 +19 % on M60. Backend sampling on the M10 pools: Bonsai -2 %, qwen3.6:35b equal, default sampling -6 % (single run) -> switched off there; the top_k=0/top_p=0.9 case no longer regresses (8.38 vs 8.36 tok/s).
 Rolled out (digest-pinned, GPU-count check added to the rollout script: the `inference compute` lines must show at least one non-CPU device): N11 `ollama` (backend sampling off, batch 512); N04 `ollama`, `ollama-2060a/b`, `ollama-m60-guard`, `ollama-m10` (backend sampling off, batch 512);
 N02 `ollama-m60-pool` and `ollama-m60-gpu4..11`. All healthy, GPUs detected. N06 still runs the local image copy of 42e4e0af and is updated after the open tests. Backups: `*.bak-pre-017`, `*.bak-pre-bonsai014`, `*.bak-pre-backendsampling`.
+
+## Addendum 2026-12-02: R=4 rows for standard quantisations and cuBLAS algorithm choice on Maxwell (not adopted)
+
+F1: R=4 rows with 4 warps in the MAXWELL MMVQ table is bit-identical (greedy md5, perplexity -b 1 -ub 1; R=4 with 1 warp is not: the reduction order changes). Speed against layer 013: M60 qwen3.5:9b 1.047x, gpt-oss:20b 1.015x; M10 qwen3.5:9b 1.14x but qwen3.5:4b 0.88x.
+The gate (>= 1.05x on M60 and M10) is missed and the M10 result is inconsistent; the patch stays an opt-in (`GGML_CUDA_MWP_STD_R4=1`, default off) in docs/evidence, not part of the series. N02 measurements were noisy (shared 4 cores with production load).
+F2: no cuBLAS GEMM algorithm (DEFAULT, 0..23) beats the default cublasSgemm for the dequantised prefill on M60/M10 (best 1.07x, within noise; ALGO6 slower at pp2048; 0 and 14-23 are rejected on cc 5.2). No patch.
+Evidence: docs/evidence/rejected-std-mmvq-r4-cublas-algo-RESULT.md, docs/evidence/020-maxwell-std-mmvq-r4-optin.patch.
