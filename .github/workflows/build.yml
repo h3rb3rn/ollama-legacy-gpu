@@ -41,6 +41,10 @@ on:
         description: 'retag only: digest (sha256:...) of the validated cuda13-rtx image'
         required: false
         default: ''
+      retag_latest:
+        description: "retag only: 'true' also moves <variant>-latest and bonsai-<variant>-latest to these digests"
+        required: false
+        default: ''
   repository_dispatch:
     types: [new-ollama-release]
 
@@ -323,6 +327,7 @@ jobs:
           VERSION: ${{ inputs.retag_version }}
           D12: ${{ inputs.retag_cuda12_maxwell_digest }}
           D13: ${{ inputs.retag_cuda13_rtx_digest }}
+          LATEST: ${{ inputs.retag_latest }}
         run: |
           set -euo pipefail
           case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad version" >&2; exit 1;; esac
@@ -330,8 +335,9 @@ jobs:
           for pair in "cuda12-maxwell:$D12" "cuda13-rtx:$D13"; do
             VARIANT=${pair%%:*}; DIGEST=${pair#*:}
             docker buildx imagetools inspect "$IMAGE@$DIGEST" >/dev/null
-            docker buildx imagetools create \
-              --tag "$IMAGE:$VARIANT-$VERSION" --tag "$IMAGE:bonsai-$VARIANT-v$VERSION" "$IMAGE@$DIGEST"
+            TAGS=(--tag "$IMAGE:$VARIANT-$VERSION" --tag "$IMAGE:bonsai-$VARIANT-v$VERSION")
+            if [ "$LATEST" = true ]; then TAGS+=(--tag "$IMAGE:$VARIANT-latest" --tag "$IMAGE:bonsai-$VARIANT-latest"); fi
+            docker buildx imagetools create "${TAGS[@]}" "$IMAGE@$DIGEST"
           done
 
   record-version:
