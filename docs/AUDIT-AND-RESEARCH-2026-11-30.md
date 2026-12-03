@@ -459,3 +459,7 @@ Follow-up: `phi4:14b` loads and answers correctly on stock ollama/ollama:0.24.0 
 - Rolled out to N11, N04, N02, N06 (all healthy, all GPUs seen). Smoke: qwen3.5:4b 12.8, qwen3.5:9b 17.7, phi4:14b 5.0, qwen3.6:35b (RTX pool) 89.8 tok/s.
 
 cuda13-rtx image of run 47023499425 (`sha256:d969e239...`) on 2x RTX 2060: all six outputs (gpt-oss:20b, qwen3.5:9b, qwen3.8:27b-q4_K_M, each with q4_0 and f16 KV) are byte-identical to stock 0.40.19 (same md5 values as the table above), 59.0/49.1/16.4 tok/s. Not rolled out (production keeps the cuda12-maxwell image on all hosts).
+
+### MoE MMQ on the N02-M60 pool (2026-12-03)
+
+`qwen3.6:35b` on 4x M60, `num_ctx 196608`, 3795-token prompt, temp 0, seed 1, image 119f5433: `GGML_CUDA_MMQ_MOE_MAXWELL` off 159.3 pp / 22.4 tg tok/s, on 281.9 pp / 22.3 tg tok/s (prefill 1.77x, decode equal). First prompt: identical output (md5 `bd99581c95`). Second prompt (same prefix, other last token): outputs differ between off (`bbac81b4fe`) and on (`bd99581c95`); the numerical difference of the Q8_1 MMQ path, as documented for layer 020. At `num_ctx 262144` the pool runs out of memory with the switch off as well (also on 0.40.18), so the OOM is independent of the switch.

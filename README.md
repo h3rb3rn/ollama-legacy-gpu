@@ -4,41 +4,23 @@ Ollama runtime and Docker builds for NVIDIA legacy and current GPUs (Maxwell to 
 with optional native integration of the [Prism Bonsai demo](https://github.com/PrismML-Eng/Bonsai-demo)
 and [Ternary-Bonsai-2-27B-gguf](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf).
 
-## Status (2026-10-08)
+## Status (2026-12-03)
 
-The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The validated base is
-**Ollama v0.40.0** (llama.cpp b11351) with `BONSAI=OFF`; the patches apply unchanged and perform like the previous base (A/B on N02-M60,
-see [docs/TUNING.md](docs/TUNING.md)). GitHub Actions builds the newest Ollama release: the newest image `cuda12-maxwell-0.40.1`
-(revision `b22a75e`) is based on v0.40.1 (nine commits after v0.40.0 without llama.cpp or CUDA changes); it is validated and running on all three hosts.
+The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The current release is
+**Ollama v0.40.19** (llama.cpp b12734, git tag `v0.40.19`, revision `b465da5`) with `BONSAI=ON` (patch layers 001-021, see [BONSAI.md](BONSAI.md)).
+Images (`ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned on the hosts):
 
-- **N04-RTX:** all four Ollama instances (`:11434`, `:11435`, `:11436`, `:11442`) run the GitHub Actions image of run 37744806101
-  (v0.40.1, revision `b22a75e`, tag `cuda12-maxwell-0.40.1`, `ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned).
-- **N02-M60:** the nine AI-Village endpoints run the same image (digest-pinned, v0.40.1).
-- **N11-M10:** the same image (digest-pinned, v0.40.1).
+| Variant | Version tags | Digest |
+|---|---|---|
+| `cuda12-maxwell` (Tesla M10/M60 and every other GPU from CC 5.0) | `cuda12-maxwell-0.40.19`, `bonsai-cuda12-maxwell-v0.40.19` | `sha256:119f5433e2121b3477833de054eeee5a63cb6b73034fcad93c281c166f485317` |
+| `cuda13-rtx` (Turing to Blackwell) | `cuda13-rtx-0.40.19`, `bonsai-cuda13-rtx-v0.40.19` | `sha256:d969e2394ae5a634372fc6d53b2ca32a4c7249d68be7f605a73539ea6ae78acd` |
 
-`qwen3.6:35b` (35.5B, Q4_K_M) runs with a **262144-token context, q4_0 KV cache and all 42 layers on the GPUs** on the pooled instances. Weights,
-KV cache and compute buffers live in VRAM; only small pinned staging buffers stay in host memory.
+For every model that stock Ollama 0.40.19 can run, the output at temperature 0 is byte-identical on Tesla M10, Tesla M60 and RTX 2060
+(exception: a quantized q4_0 KV cache on Maxwell is really applied by the fork, so such runs differ numerically from stock; with f16 KV they are identical). The fork is 1.2-2x faster on the Tesla cards
+and up to 4.6x on `gpt-oss:20b` with two RTX 2060. `phi4:14b`, which does not load on stock 0.40.x, works through layer 021.
+Tables: [docs/AUDIT-AND-RESEARCH-2026-11-30.md](docs/AUDIT-AND-RESEARCH-2026-11-30.md); hosts and instances: [docs/FLEET-STATE.md](docs/FLEET-STATE.md); tags: [docs/VERSIONING.md](docs/VERSIONING.md).
 
-Measured 2026-10-07/08 with `scripts/bench-throughput.sh`-style runs (120-token decode, 2500-word prefill; single runs, ranges over the repeats):
-
-| Host / instance | GPUs | Model | Batch | Pipeline | Decode | Prefill | Host buffer |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| N04-RTX `:11434` | 2× RTX 2060 + 1× RTX 3060 (12 GiB) | `qwen3.6:35b` | 512 | on | 40.0–42.5 tok/s (v0.40.1; 37.8–42.8 on v0.40.0) | 1000–1136 tok/s | 1041 MiB |
-| N04-RTX `:11435` | RTX 2060 + GTX 1060 (6 GiB) | `moe-sovereign-planner-9b` | 512 | on | 23.6–24.1 tok/s (v0.40.1; 24.3–24.4 on v0.40.0) | 693 tok/s | 1057 MiB |
-| N04-RTX `:11436` | 4× Tesla M10 (8 GiB) | `qwen3.6:35b` | 64 | off | 8.8–8.9 tok/s | 31.7 tok/s | 32.8 MiB |
-| N04-RTX `:11442` | 2× Tesla M60 (8 GiB), context 32768 | `llama-guard3:8b` / `qwen3.5:9b` | 1024 (default) | off | 30.3–32.8 / 13.1–13.2 tok/s | 228 / 166 tok/s | 80 MiB |
-| N02-M60 `:11434` (pool) | 4× Tesla M60 (8 GiB) | `qwen3.6:35b` | 64 | off | 13.1–15.8 tok/s idle; 7–8.7 tok/s while all nine agents are busy | 84–85 tok/s | 32.8 MiB |
-| N02-M60 `:11435–11442` | 1× Tesla M60 each, one endpoint per AI-Village agent | 3–4B models, 131072/262144 context | 64 | – | 14.2–23.6 tok/s (one run 12.5), agents active | – | 17–33 MiB |
-| N11-M10 `:11434` | 4× Tesla M10 (8 GiB) | `qwen3.6:35b` | 64 | off | 9.2–9.4 tok/s | 25.0 tok/s | 32.8 MiB |
-
-The `:11442` values for `qwen3.5:9b` come from the local build of the same code, the idle values of the N02-M60 pool from the A/B test with the CI candidate of the same base; the N04 and N11-M10 rows are from the v0.40.1 image, the N02-M60 rows from the v0.40.0 image (the v0.40.1 swap there was only observed, see docs/FLEET-STATE.md). One repeat on `:11434` reported 3445 tok/s prefill because a prompt prefix was served from the cache; it is excluded. N04-RTX has 4 vCPUs
-and a high base load, which is why the Tesla rows are below the N02-M60 values for comparable cards.
-
-- [What the fork does differently from stock](docs/FORK-VS-STOCK.md) – patches, scripts, per-image patch matrix, environment variables.
-- [Tuning and measurements](docs/TUNING.md) – batch size, pipeline parallelism, host buffers, quality check, prompt lengths.
-- [Versioning and tags](docs/VERSIONING.md) – the tag is always the Ollama version a build is based on (git tags and image tags).
-- [Fleet state](docs/FLEET-STATE.md) – live configuration per host, model versions, state of the deployment clones.
-- [CHANGELOG](CHANGELOG.md) and [release automation](GPU-RELEASE-AUTOMATION.md).
+Earlier state (2026-10-08): Ollama v0.40.0 / v0.40.1 with `BONSAI=OFF`, `cuda12-maxwell-0.40.1`, run 37744806101.
 
 ### Fork-specific environment variables
 
@@ -239,6 +221,9 @@ validated. With a provisioned inventory, immutable candidates must pass real
 K80/M10/M60/RTX hardware tests before configured rollout, promotion and version
 recording. CUDA11 remains hardware-untested until a real K80 gate passes.
 See [GPU-RELEASE-AUTOMATION.md](GPU-RELEASE-AUTOMATION.md) for runner/config setup.
+
+Already validated digests get their official version tags without a rebuild through the retag-only dispatch (`retag_version`,
+`retag_cuda12_maxwell_digest`, `retag_cuda13_rtx_digest`); the `*-latest` tags stay with the promotion job.
 
 ## Local checks
 

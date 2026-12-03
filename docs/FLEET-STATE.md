@@ -1,4 +1,17 @@
-# Fleet state (2026-10-08)
+# Fleet state (2026-12-03)
+
+> **Update 2026-12-03:** all hosts run Ollama v0.40.19 (llama.cpp b12734), Bonsai layers 001-021, digest-pinned in the Compose files (`*.bak-pre-*` backups next to them).
+> The tables further down are the state of 2026-10-08 (v0.40.1) and kept for the measurements.
+>
+> | Host | Image | Instances |
+> |---|---|---|
+> | N11-M10 | `cuda12-maxwell-0.40.19` (`sha256:119f5433e212...`) | `ollama` (4x M10), `GGML_CUDA_MMQ_MOE_MAXWELL=1` |
+> | N06-M10 | local tag `0.40.19-n06-119f5433` (same digest) | `ollama` (M10), `GGML_CUDA_MMQ_MOE_MAXWELL=1` |
+> | N04-RTX | RTX instances `ollama`, `ollama-2060a`, `ollama-2060b`: `cuda13-rtx-0.40.19` (`sha256:d969e2394ae5...`); `ollama-m10`, `ollama-m60-guard`: `cuda12-maxwell-0.40.19` | MMQ switch on the two Tesla instances |
+> | N02-M60 | `cuda12-maxwell-0.40.19` | pool `ollama-m60-pool` (:11434) and `ollama-m60-gpu4..11`; single-GPU endpoints with `GGML_CUDA_MMQ_MOE_MAXWELL=1` and `LLAMA_INPUT_LAYER_GPU=0` |
+>
+> **Open issue (N02 pool):** `qwen3.6:35b` at `num_ctx 262144` on the 4x M60 pool fails with `CUDA error: out of memory` in `ggml_cuda_pool_vmm::alloc` during the first decode; 131072 and 196608 work (24 tok/s decode). The same happens with Ollama 0.40.18, with the previous 0.40.19 image and without the MMQ switch, so it is not a regression of this release. `OLLAMA_CONTEXT_LENGTH` / `OLLAMA_MAX_CTX_FULL_POOL` of the pool are still 262144.
+
 
 The Ollama instances of N04-RTX, N02-M60 and N11-M10 and the state of the deployment repository
 (`https://git.4noobs.de/h3rb3rn/ollama.git`). Read on the hosts with `docker inspect`, `git status` and `git log`.
