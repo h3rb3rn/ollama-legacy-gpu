@@ -51,8 +51,8 @@ Built by run 47023499425 from revision `b465da5` (tag `v0.40.19`), version tags 
 | `cuda12-maxwell-0.40.19`, `bonsai-cuda12-maxwell-v0.40.19`, `candidate-47023499425-1-cuda12-maxwell-native` | `sha256:119f5433e2121b3477833de054eeee5a63cb6b73034fcad93c281c166f485317` |
 | `cuda13-rtx-0.40.19`, `bonsai-cuda13-rtx-v0.40.19`, `candidate-47023499425-1-cuda13-rtx-native` | `sha256:d969e2394ae5a634372fc6d53b2ca32a4c7249d68be7f605a73539ea6ae78acd` |
 
-The `*-latest` tags were not moved (they stay with the promotion job). Before the retag the two `-0.40.19` tags pointed to the earlier Bonsai builds of revision `cc10b07`
+The `*-latest` tags (`cuda12-maxwell-latest`, `cuda13-rtx-latest`, `bonsai-<variant>-latest`) were moved to the same digests on request (retag run 47219347665, `retag_latest=true`) so that every host can pull by tag; previously `cuda12-maxwell-latest` was `sha256:cca2aa3233416842ffd04073c413a2d1596ad05d9adb4910a98c0b2e598d8b` and the other three did not exist. Before the retag the two `-0.40.19` tags pointed to the earlier Bonsai builds of revision `cc10b07`
 (`cuda12-maxwell` `sha256:52652ef9f6a683584f3f9008347b1b090d1dab68eba5db6ae64b777482b5e55c`, `cuda13-rtx` `sha256:a6b955beb7347a96edc3ae12f237890d3f7b74093afd32403d807e7de15a5467`); re-tag those digests with
 the retag dispatch to roll back. The development tags `0.40.18-bonsai-dev*` and `0.40.19-bonsai-dev*` mark intermediate states and are not releases.
 
-Retag only (no build): `workflow_dispatch` of `build.yml` with `retag_version`, `retag_cuda12_maxwell_digest`, `retag_cuda13_rtx_digest`.
+Retag only (no build): `workflow_dispatch` of `build.yml` with `retag_version`, `retag_cuda12_maxwell_digest`, `retag_cuda13_rtx_digest` (and `retag_latest=true` to move the `-latest` tags too).

@@ -15,6 +15,8 @@ Images (`ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned on the hosts):
 | `cuda12-maxwell` (Tesla M10/M60 and every other GPU from CC 5.0) | `cuda12-maxwell-0.40.19`, `bonsai-cuda12-maxwell-v0.40.19` | `sha256:119f5433e2121b3477833de054eeee5a63cb6b73034fcad93c281c166f485317` |
 | `cuda13-rtx` (Turing to Blackwell) | `cuda13-rtx-0.40.19`, `bonsai-cuda13-rtx-v0.40.19` | `sha256:d969e2394ae5a634372fc6d53b2ca32a4c7249d68be7f605a73539ea6ae78acd` |
 
+Pull by tag on any host: `docker pull ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-latest` (or `...:cuda12-maxwell-0.40.19`; RTX-only hosts may use `cuda13-rtx-latest`). Fork environment variables and tested settings: see the tables below and [docs/TUNING.md](docs/TUNING.md).
+
 For every model that stock Ollama 0.40.19 can run, the output at temperature 0 is byte-identical on Tesla M10, Tesla M60 and RTX 2060
 (exception: a quantized q4_0 KV cache on Maxwell is really applied by the fork, so such runs differ numerically from stock; with f16 KV they are identical). The fork is 1.2-2x faster on the Tesla cards
 and up to 4.6x on `gpt-oss:20b` with two RTX 2060. `phi4:14b`, which does not load on stock 0.40.x, works through layer 021.
