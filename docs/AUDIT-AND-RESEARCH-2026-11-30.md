@@ -447,3 +447,5 @@ All six outputs are identical to stock. The gpt-oss gain comes from the fork's G
 ### phi4:14b abort (M10, all builds)
 
 `phi4:14b` aborts during model load with `GGML_ABORT("fatal error")` at `ggml/src/ggml-impl.h:337` (graph hash set insert finds the table full) right after `common_params_fit_impl: getting device memory data`. It happens on stock ollama/ollama:0.40.19, the fork 0.40.18 and the fork 0.40.19, so it is an upstream llama.cpp (b12651/b12734) problem and not caused by the patches. `LLAMA_ARG_FIT=off` does not avoid it (still aborts). Not fixed; needs an upstream fix or a graph-size patch for this architecture.
+
+Follow-up: `phi4:14b` loads and answers correctly on stock ollama/ollama:0.24.0 (same 4x M10, same blobs), so the abort is a regression introduced between 0.24.0 and 0.40.x. Backtrace: `common_fit_params -> llama_init_from_model -> llama_context::sched_reserve -> resolve_fused_ops -> graph_reserve -> ggml_backend_sched_split_graph -> ggml_abort` (hash set full). Stock 0.40.19 fails identically. Next step would be to bisect llama.cpp between the 0.24.0 pin and b12734 or to raise the scheduler hash-set size for this graph.
