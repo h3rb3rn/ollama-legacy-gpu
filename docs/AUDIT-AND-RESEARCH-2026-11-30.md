@@ -418,3 +418,13 @@ The b12651 versions of 001 and 004 are kept in docs/evidence/b12651-series/ (for
 | phi4:14b | abort | abort | abort | identical failure on all three (llama-server abort on sm_50) |
 
 The fork 0.40.19 output is identical to stock 0.40.19 on every model stock can run; the differences to 0.40.18 come from the llama.cpp bump (b12651 -> b12734). phi4:14b aborts on stock as well (pre-existing, not caused by the patches).
+
+### v0.40.19 golden comparison on M60 (N02, one chip) and RTX 2060 (N04) against stock 0.40.19
+
+Same prompt, temp 0, seed 1, `num_ctx 4096` for both sides, same GPU and model blobs.
+
+- RTX 2060: qwen3.5:9b identical to stock (48.6 vs 14.7 tok/s). Only this model was present there.
+- M60 (16 models): identical to stock for qwen3.5:4b/9b, llama3.2:3b, gemma3:4b, mistral:7b, granite4.2:3b, nemotron-3-nano:4b, lfm2.5, gemma-4-E4B, qwen2.5:0.5b, phi4-mini-reasoning, mistral-nemo, Llama-3.1-8B (fork 1.2-1.9x faster). olmo-3:7b returns an empty answer on both. gpt-oss-20b fails on the fork endpoint only because the production config forces all layers on GPU (`OLLAMA_FORCE_GPU_LAYERS=1`, model > 8 GiB); not retested with a smaller config.
+- The first fork run failed with cudaMalloc on five models because the production endpoints use `OLLAMA_CONTEXT_LENGTH=172032`; this is a configuration effect, not a regression (all but gpt-oss pass with 4096).
+- SmolLM3-3B differs from stock only with `OLLAMA_KV_CACHE_TYPE=q4_0` + flash attention. With KV f16 (FA on or off) fork and stock are identical (md5 fbdf37c3). The difference is independent of batch size, backend sampling and fork build (0.40.18 and 0.40.19 give the same fork output). Cause: the fork enables flash attention (TILE kernel) with a q4_0 KV cache on Maxwell; this is the intentional fork feature, so quantised KV is really applied there. It is numerically different from stock by design and only affects configurations that request q4_0 KV.
+- phi4:14b aborts on M10 on stock as well (pre-existing).
