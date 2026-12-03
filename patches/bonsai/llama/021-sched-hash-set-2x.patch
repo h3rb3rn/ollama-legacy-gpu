@@ -1,0 +1,16 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 9a12391bb..d6830b310 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2402,7 +2402,10 @@ ggml_backend_sched_t ggml_backend_sched_new(
+ 
+     // initialize hash table
+     // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
+-    sched->hash_set    = ggml_hash_set_new(graph_size);
++    // [bs-m10] size*2 now: with a table of exactly graph_size entries the split pass can find the table full and abort
++    // ("ggml-impl.h: fatal error" in ggml_backend_sched_split_graph) for graphs whose nodes + leafs + views exceed the
++    // per-tensor node estimate (reproducible with phi4:14b on stock Ollama 0.40.x). Only the table size changes.
++    sched->hash_set    = ggml_hash_set_new(graph_size*2);
+     sched->hv_tensor_backend_ids   = (int *) malloc(sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
+     sched->hv_tensor_copies        = (ggml_tensor **) malloc(sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct ggml_tensor *));
+     sched->hv_tensor_requires_copy = (bool *) malloc(sched->hash_set.size * sizeof(sched->hv_tensor_requires_copy[0]));
