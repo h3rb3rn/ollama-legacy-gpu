@@ -443,3 +443,7 @@ Two RTX 2060 together, SCHED_SPREAD, `num_ctx 4096`, temp 0, seed 1; fork digest
 | qwen3.8:27b-q4_K_M | f16 | 7b49797b | 7b49797b | 16.5 / 16.5 |
 
 All six outputs are identical to stock. The gpt-oss gain comes from the fork's GPU layer placement (stock leaves layers on the CPU with the same settings).
+
+### phi4:14b abort (M10, all builds)
+
+`phi4:14b` aborts during model load with `GGML_ABORT("fatal error")` at `ggml/src/ggml-impl.h:337` (graph hash set insert finds the table full) right after `common_params_fit_impl: getting device memory data`. It happens on stock ollama/ollama:0.40.19, the fork 0.40.18 and the fork 0.40.19, so it is an upstream llama.cpp (b12651/b12734) problem and not caused by the patches. `LLAMA_ARG_FIT=off` does not avoid it (still aborts). Not fixed; needs an upstream fix or a graph-size patch for this architecture.
