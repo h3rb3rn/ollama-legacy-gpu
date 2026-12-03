@@ -500,3 +500,19 @@ New build knob: `bonsai_max_layer` (dispatch input of `build.yml`, Dockerfile ar
 Result: the output for these models is the same with every Bonsai layer set, including none; **the deviation does not come from the Bonsai layers**. It comes from the part of the fork build that is always applied: the Python patch scripts for llama.cpp / Ollama (`patch-llama-tier-fitting`, `fit-nextn`, `pipeline-parallel`, `vmm-peer-access`, `nccl-config`, `kolibri1`, `jev-decision`, `input-gpu`, `jinja-tojson`, `cuda-graphs-legacy`, `patch-ollama-*`) or the build flags of `Dockerfile.cuda12-maxwell` (`GGML_CUDA_PEER_MAX_BATCH_SIZE=512`, `GGML_CPU_ALL_VARIANTS`, the architecture list). Not yet isolated; the next step would be to switch these scripts off one by one (one build of about 1.5-2.5 h each).
 
 Side finding: with the deployed settings (FA on, q4_0 KV, `GGML_CUDA_MMQ_MOE_MAXWELL=1` in the environment) `LFM2.5-8B-A1B` equals stock (`172dcd7a`) on the images without layer 020 and differs (`1ac3c982`) on the full image; consistent with the opt-in MoE MMQ path of layer 020 (LFM2.5-8B-A1B is a MoE model), the switch the user enabled.
+
+### Root cause of the Ministral-3-3B / ornith:9b deviation: the deployed batch size 64 (2026-12-03)
+
+The fork image started with a plain environment (flash attention off, f16 KV, nothing else) gives, on a Tesla M60, **exactly the stock output** for both models (150 tokens: `50794fd8` / `9b8bcd36`; also the same prompt token arrays, the same first 40 tokens, and the same output with `raw: true`). The production environment of the N02 endpoints was then added group by group to that clean container:
+
+| Added to the clean fork container | Ministral-3-3B | ornith:9b |
+|---|---|---|
+| nothing (plain) | `50794fd8` = stock | `9b8bcd36` = stock |
+| `LLAMA_INPUT_LAYER_GPU=0` | = stock | = stock |
+| `LLAMA_ARG_BATCH=64`, `LLAMA_ARG_UBATCH=64`, `OLLAMA_NUM_BATCH=64`, `OLLAMA_MAX_BATCH_SIZE=64` | `76c11cae` (differs) | `64725988` (differs) |
+| `LLAMA_ARG_MMPROJ_OFFLOAD=false` | = stock | = stock |
+| `GGML_CUDA_MMQ_MOE_MAXWELL=1` | = stock | = stock |
+| `LLAMA_ARG_BACKEND_SAMPLING=1` | = stock | = stock |
+| `LLAMA_PIPELINE_PARALLEL=0`, `LLAMA_ARG_FIT_TARGET=256`, `OLLAMA_FORCE_GPU_LAYERS=1`, `OLLAMA_GPU_OVERHEAD` | = stock | = stock |
+
+The deviation is caused by the deployed physical batch size of 64 (the fork's batch patch lets the endpoints use `-b 64 -ub 64`, stock keeps 512): the prompt is processed in chunks of 64 instead of 512, which changes the float summation order of the prefill and with it the greedy continuation after a few dozen tokens. It is a configuration choice (small compute buffers on 8 GiB chips, and the village agents send `num_batch 64`), not a code difference of the build. The earlier suspicions (Python patch scripts, build flags, CUDA toolkit, Bonsai layers) are all excluded by the builds above; they were unnecessary. The same mechanism (batch 64 against 512) very probably explains other small differences seen with the deployed configuration; the model-specific exceptions that remain are the quantized KV cache (q4_0, applied for real on Maxwell by the fork) and the opt-in MoE MMQ path.
