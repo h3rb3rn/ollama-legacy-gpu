@@ -428,3 +428,18 @@ Same prompt, temp 0, seed 1, `num_ctx 4096` for both sides, same GPU and model b
 - The first fork run failed with cudaMalloc on five models because the production endpoints use `OLLAMA_CONTEXT_LENGTH=172032`; this is a configuration effect, not a regression (all but gpt-oss pass with 4096).
 - SmolLM3-3B differs from stock only with `OLLAMA_KV_CACHE_TYPE=q4_0` + flash attention. With KV f16 (FA on or off) fork and stock are identical (md5 fbdf37c3). The difference is independent of batch size, backend sampling and fork build (0.40.18 and 0.40.19 give the same fork output). Cause: the fork enables flash attention (TILE kernel) with a q4_0 KV cache on Maxwell; this is the intentional fork feature, so quantised KV is really applied there. It is numerically different from stock by design and only affects configurations that request q4_0 KV.
 - phi4:14b aborts on M10 on stock as well (pre-existing).
+
+### v0.40.19 golden comparison on 2x RTX 2060 (N04) against stock 0.40.19
+
+Two RTX 2060 together, SCHED_SPREAD, `num_ctx 4096`, temp 0, seed 1; fork digest 33dabdd4 vs `ollama/ollama:0.40.19`.
+
+| Model | KV | fork md5 | stock md5 | tok/s fork / stock |
+|---|---|---|---|---|
+| gpt-oss:20b | q4_0 | ccb46536 | ccb46536 | 59.3 / 12.9 |
+| qwen3.5:9b | q4_0 | 2c07c67f | 2c07c67f | 48.9 / 48.4 |
+| qwen3.8:27b-q4_K_M | q4_0 | ea17c7cb | ea17c7cb | 16.4 / 16.4 |
+| gpt-oss:20b | f16 | 24556e44 | 24556e44 | 58.6 / 5.3 |
+| qwen3.5:9b | f16 | 263e5ac8 | 263e5ac8 | 49.2 / 48.6 |
+| qwen3.8:27b-q4_K_M | f16 | 7b49797b | 7b49797b | 16.5 / 16.5 |
+
+All six outputs are identical to stock. The gpt-oss gain comes from the fork's GPU layer placement (stock leaves layers on the CPU with the same settings).
