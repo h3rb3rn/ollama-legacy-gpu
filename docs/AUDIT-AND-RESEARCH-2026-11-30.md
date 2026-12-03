@@ -397,3 +397,12 @@ Test pitfall: a test container on GPUs that a production instance reloads at the
 Ollama v0.40.19 pins llama.cpp b12734 (v0.40.18: b12651). The first build failed fail-closed at `001-types.patch` (`src/llama-quant.cpp` was refactored: the fallback table moved into `fallback_type_for()` and the default-type switch into `llama_ftype_get_default_type()`).
 Ported: 001 (the three Bonsai fallback cases and the three ftype cases now live in the new functions) and 004 (the AMD CDNA config hunk dropped: upstream rewrote that file and the images are NVIDIA only). Patches 002, 003 and 005-020 apply unchanged to b12734; a fresh worktree of b12734 takes the whole series (42 files).
 The b12651 versions of 001 and 004 are kept in docs/evidence/b12651-series/ (for a build of Ollama v0.40.18 or older).
+
+## Addendum: Ollama v0.40.19 build and rollout (2026-12-03)
+
+- GitHub run 46986130020 (commit 6edd3b3, Bonsai ON, llama.cpp b12734): both jobs succeeded.
+  - `cuda12-maxwell`: `ghcr.io/h3rb3rn/ollama-legacy@sha256:33dabdd483eeb2c22da744002c35b9a146681fb7c32d58ecae38bdc379d65b2b` (tag `candidate-46986130020-1-cuda12-maxwell-native`)
+  - `cuda13-rtx`: `ghcr.io/h3rb3rn/ollama-legacy@sha256:0cdc7f9a9bf2d69fadb57d8b469223abcbea8a935236493d5b449130c24290f1` (tag `candidate-46986130020-1-cuda13-rtx-native`)
+- Rolled out (cuda12-maxwell digest everywhere) to N11 (4x M10), N04 (RTX pool, 2060a/b, M10 pool, M60 guard), N02 (M60 pool + 8 single endpoints) and N06 (M10). All containers healthy, version 0.40.19, all GPUs detected.
+- Smoke tests (think off, temp 0): qwen3.5:9b on N11 M10 7.7 tok/s, N02 M60 16.9 tok/s, qwen3.5:4b on N06 13.2 tok/s, qwen3.6:35b on N04 RTX pool 88 tok/s. No errors in the logs.
+- Not done: full golden/md5 matrix against 0.40.18 for v0.40.19.
