@@ -25,6 +25,10 @@ on:
         description: 'CUDA toolkit of the cuda12-maxwell image (default 12.0.1; e.g. 12.8.1 to match the CUDA runtime of stock Ollama)'
         required: false
         default: ''
+      bonsai_max_layer:
+        description: 'Bisection only: apply the Bonsai layers 001..N (default all)'
+        required: false
+        default: ''
       retag_version:
         description: 'Only assign the official version tags (no build): Ollama version without the leading v, e.g. 0.40.19. Needs both digests below.'
         required: false
@@ -141,6 +145,7 @@ jobs:
             BONSAI=${{ env.BONSAI }}
             CUDA_ARCHITECTURES=${{ matrix.architectures }}
             CUDA12_VERSION=${{ inputs.cuda12_version || '12.0.1' }}
+            BONSAI_MAX_LAYER=${{ inputs.bonsai_max_layer || '999' }}
             GGML_CUDA_FA=${{ matrix.flash_attention }}
             JOBS=4
           # Every build is also tagged with the Ollama version it is based on (`<variant>-<version>`, e.g. cuda12-maxwell-0.40.0).

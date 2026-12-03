@@ -84,9 +84,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", type=Path, help="Ollama source root (contains build/llama-server-cuda_v*)")
     parser.add_argument("--patches", type=Path, default=DEFAULT_PATCHES)
+    parser.add_argument("--max-layer", type=int, default=999,
+                        help="Apply only layers 001..N (bisection of output differences; default: all)")
     args = parser.parse_args()
 
-    patches = sorted(args.patches.glob("[0-9][0-9][0-9]-*.patch"))
+    patches = [p for p in sorted(args.patches.glob("[0-9][0-9][0-9]-*.patch")) if int(p.name[:3]) <= args.max_layer]
     if not patches:
         print(f"ERROR: no patches in {args.patches}", file=sys.stderr)
         return 1

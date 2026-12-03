@@ -48,6 +48,8 @@ FROM nvidia/cuda:${CUDA12_VERSION}-devel-ubuntu22.04 AS builder
 
 ARG OLLAMA_VERSION=v0.40.0
 ARG BONSAI=OFF
+# Bisection only: apply the Bonsai layers 001..N (default all)
+ARG BONSAI_MAX_LAYER=999
 ARG CUDA_ARCHITECTURES="50-real;52-real;60-real;61-real;70-real;75-real;80-real;86-real;89-real;90-real"
 ARG JOBS=8
 ARG CMAKE_VERSION=3.31.7
@@ -163,7 +165,7 @@ RUN set -- \
 # upstream mechanism above, which was already correct.
 # Bonsai (BONSAI=ON): Prism PQ2_0/PTQ1_0 tensor types as a patch series on Ollama's own llama.cpp.
 # Runs first so that its context is the pristine tree plus Ollama's compat hooks.
-RUN if [ "${BONSAI}" = ON ]; then python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/bonsai-patches/llama; fi
+RUN if [ "${BONSAI}" = ON ]; then python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/bonsai-patches/llama --max-layer "${BONSAI_MAX_LAYER}"; fi
 RUN python3 /tmp/patch-llama-tier-fitting.py /src
 # Gap 4: count the nextn slot in the fit even with MTP off (else trunk layer 0 lands on the CPU)
 RUN python3 /tmp/patch-llama-fit-nextn.py /src
