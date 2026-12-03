@@ -465,3 +465,13 @@ cuda13-rtx image of run 47023499425 (`sha256:d969e239...`) on 2x RTX 2060: all s
 `qwen3.6:35b` on 4x M60, `num_ctx 196608`, 3795-token prompt, temp 0, seed 1, image 119f5433: `GGML_CUDA_MMQ_MOE_MAXWELL` off 159.3 pp / 22.4 tg tok/s, on 281.9 pp / 22.3 tg tok/s (prefill 1.77x, decode equal). First prompt: identical output (md5 `bd99581c95`). Second prompt (same prefix, other last token): outputs differ between off (`bbac81b4fe`) and on (`bd99581c95`); the numerical difference of the Q8_1 MMQ path, as documented for layer 020. At `num_ctx 262144` the pool runs out of memory with the switch off as well (also on 0.40.18), so the OOM is independent of the switch.
 
 Follow-up (N02 pool, `num_ctx 262144`, 3794-token prompt, MMQ on): `LLAMA_ARG_FIT_TARGET=768` still OOM, `1280` works (244.2 pp / 20.1 tg tok/s), `LLAMA_ARG_MMPROJ_OFFLOAD=false` works (281.5 pp / 22.3 tg tok/s). The second setting is now in `.env.m60-pool`; the pool runs 262144 context with 100 % of `qwen3.6:35b` in VRAM (24.4 tok/s on a short prompt).
+
+### Extended golden sweep on one Tesla M60 (N02, 2026-12-03)
+
+25 further models (all remaining models up to 6.6 GiB of the N02 store, temp 0, seed 1, `num_ctx 4096`, FA on + q4_0 KV as deployed) against `ollama/ollama:0.40.19` on the same chip and blobs. Together with the first sweep this is 40 models on M60.
+
+- Byte-identical to stock (20 of 25): Qwen3-8B (and its GPT-5.2 distill), granite-4.1-8b/3b, Nemotron-3-Nano-4B, Nanbeige4.2-3B, Qwen3.5-4B, moe-sovereign-planner-9b, Llama-3.2-3B, arcee AFM-4.5B, Phi-4-mini, gemma-3-4b, K2-Horizon-7B/3.7B, basal-1.0-4.5B, TwIL-LM3-Pro, Qwen3.8-4B-Distill, Spark-X2.5-4B, qwen3.5:latest, and the moe-sovereign-planner-olmo3-7b (empty answer on both). `Olmo-3-7B-Instruct` loads only in the fork (stock: llama-server exit status 1).
+- Different from stock (4): `Apertus-8B`, `LFM2.5-8B-A1B`, `Ministral-3-3B`, `ornith:9b`. Isolation with the same prompt:
+  - `LFM2.5-8B-A1B`: only the q4_0 KV cache (identical to stock with f16 KV, with FA on or off).
+  - `Apertus-8B`: identical to stock with FA off and f16 KV (`01aac15f`); differs with FA on.
+  - `Ministral-3-3B` and `ornith:9b`: still different with FA off and f16 KV (fork `76c11cae` / `64725988`, stock `50794fd8` / `9b8bcd36`); both sides are deterministic across repeated runs, and the fork result does not change with `OLLAMA_MAXWELL_OPT=0`, `GGML_CUDA_MWP_GEMM=0` or `GGML_CUDA_MMQ_MOE_MAXWELL=0`, so neither the Maxwell kernels nor the opt-in switches cause it. Remaining candidates are the always-on changes (VMAD dp4a emulation, row-slab cuBLAS, get_rows layer) and build differences (toolchain, CUDA version); not yet isolated. Both answers are plausible text.
