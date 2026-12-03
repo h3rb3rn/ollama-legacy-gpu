@@ -485,3 +485,18 @@ Follow-up (N02 pool, `num_ctx 262144`, 3794-token prompt, MMQ on): `LLAMA_ARG_FI
 - switches: `OLLAMA_MAXWELL_OPT=0`, `GGML_CUDA_MWP_GEMM=0`, `GGML_CUDA_MMQ_MOE_MAXWELL=0`, `LLAMA_ARG_BACKEND_SAMPLING=0` and batch 64 vs 512 do not change the fork output.
 
 What is left is code that is always on in the fork and not behind a switch (Maxwell VMAD dp4a emulation `007`, the cuBLAS row slabs `006`, the narrow-row get_rows `018`, the Python patch scripts of the Dockerfile) or the Bonsai type changes in shared files. 43 of 45 tested models on this chip are byte-identical to stock (with FA on + q4_0 KV the known KV difference applies). The next step is a bisection by build (one layer or script less per candidate image, about 1.5 h each); not done.
+
+### Bisection of the Ministral-3-3B / ornith:9b deviation by build (2026-12-03)
+
+New build knob: `bonsai_max_layer` (dispatch input of `build.yml`, Dockerfile arg `BONSAI_MAX_LAYER`, `patch-llama-bonsai.py --max-layer N`; `0` applies no Bonsai layer). Candidate images of v0.40.19 (candidate tags only, nowhere deployed), tested on one Tesla M60 with f16 KV and flash attention off, same prompt and settings as the stock reference (`50794fd8` / `9b8bcd36`):
+
+| Image | Run | Ministral-3-3B | ornith:9b | Apertus | LFM2.5-8B | SmolLM3 |
+|---|---|---|---|---|---|---|
+| all layers 001-021 | 47023499425 | `76c11cae` | `64725988` | `01aac15f` | `ebaf69bc` | `fbdf37c3` |
+| layers 001-006 | 47152871527 | `76c11cae` | `64725988` | `01aac15f` | `ebaf69bc` | `fbdf37c3` |
+| no Bonsai layer (0) | 47182293809 | `76c11cae` | `64725988` | `01aac15f` | `ebaf69bc` | `fbdf37c3` |
+| stock 0.40.19 | - | `50794fd8` | `9b8bcd36` | `01aac15f` | `ebaf69bc` | `fbdf37c3` |
+
+Result: the output for these models is the same with every Bonsai layer set, including none; **the deviation does not come from the Bonsai layers**. It comes from the part of the fork build that is always applied: the Python patch scripts for llama.cpp / Ollama (`patch-llama-tier-fitting`, `fit-nextn`, `pipeline-parallel`, `vmm-peer-access`, `nccl-config`, `kolibri1`, `jev-decision`, `input-gpu`, `jinja-tojson`, `cuda-graphs-legacy`, `patch-ollama-*`) or the build flags of `Dockerfile.cuda12-maxwell` (`GGML_CUDA_PEER_MAX_BATCH_SIZE=512`, `GGML_CPU_ALL_VARIANTS`, the architecture list). Not yet isolated; the next step would be to switch these scripts off one by one (one build of about 1.5-2.5 h each).
+
+Side finding: with the deployed settings (FA on, q4_0 KV, `GGML_CUDA_MMQ_MOE_MAXWELL=1` in the environment) `LFM2.5-8B-A1B` equals stock (`172dcd7a`) on the images without layer 020 and differs (`1ac3c982`) on the full image; consistent with the opt-in MoE MMQ path of layer 020 (LFM2.5-8B-A1B is a MoE model), the switch the user enabled.
