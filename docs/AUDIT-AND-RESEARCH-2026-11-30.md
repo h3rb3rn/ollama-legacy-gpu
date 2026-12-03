@@ -406,3 +406,15 @@ The b12651 versions of 001 and 004 are kept in docs/evidence/b12651-series/ (for
 - Rolled out (cuda12-maxwell digest everywhere) to N11 (4x M10), N04 (RTX pool, 2060a/b, M10 pool, M60 guard), N02 (M60 pool + 8 single endpoints) and N06 (M10). All containers healthy, version 0.40.19, all GPUs detected.
 - Smoke tests (think off, temp 0): qwen3.5:9b on N11 M10 7.7 tok/s, N02 M60 16.9 tok/s, qwen3.5:4b on N06 13.2 tok/s, qwen3.6:35b on N04 RTX pool 88 tok/s. No errors in the logs.
 - Not done: full golden/md5 matrix against 0.40.18 for v0.40.19.
+
+### v0.40.19 golden comparison on N11 (4x M10, temp 0, seed 1, FA on, KV q4_0, 150 tokens)
+
+| Model | fork 0.40.18 (19dd8590) | fork 0.40.19 (33dabdd4) | stock ollama/ollama:0.40.19 | decode tok/s fork / stock |
+|---|---|---|---|---|
+| qwen3.5:4b | b8a8653b | b8a8653b | b8a8653b | 12.1 / 4.6 |
+| qwen3.5:9b | 2782c056 | 4e91a03e | 4e91a03e | 7.7 / 4.0 |
+| gemma3:270m | cd9996ed | a24c96a3 | a24c96a3 | 79.7 / 58.4 |
+| gemma4:12b | 6e3ed889 | 5094e422 | CUDA OOM (stock fails) | 5.3 / - |
+| phi4:14b | abort | abort | abort | identical failure on all three (llama-server abort on sm_50) |
+
+The fork 0.40.19 output is identical to stock 0.40.19 on every model stock can run; the differences to 0.40.18 come from the llama.cpp bump (b12651 -> b12734). phi4:14b aborts on stock as well (pre-existing, not caused by the patches).
