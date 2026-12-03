@@ -10,7 +10,7 @@
 > | N04-RTX | RTX instances `ollama`, `ollama-2060a`, `ollama-2060b`: `cuda13-rtx-0.40.19` (`sha256:d969e2394ae5...`); `ollama-m10`, `ollama-m60-guard`: `cuda12-maxwell-0.40.19` | MMQ switch on the two Tesla instances |
 > | N02-M60 | `cuda12-maxwell-0.40.19` | pool `ollama-m60-pool` (:11434) and `ollama-m60-gpu4..11`; single-GPU endpoints with `GGML_CUDA_MMQ_MOE_MAXWELL=1` and `LLAMA_INPUT_LAYER_GPU=0` |
 >
-> **Open issue (N02 pool):** `qwen3.6:35b` at `num_ctx 262144` on the 4x M60 pool fails with `CUDA error: out of memory` in `ggml_cuda_pool_vmm::alloc` during the first decode; 131072 and 196608 work (24 tok/s decode). The same happens with Ollama 0.40.18, with the previous 0.40.19 image and without the MMQ switch, so it is not a regression of this release. `OLLAMA_CONTEXT_LENGTH` / `OLLAMA_MAX_CTX_FULL_POOL` of the pool are still 262144.
+> **N02 pool fixed (2026-12-03):** `qwen3.6:35b` at `num_ctx 262144` on the 4x M60 pool failed with `CUDA error: out of memory` (also on 0.40.18, independent of the MMQ switch). `LLAMA_ARG_MMPROJ_OFFLOAD=false` in `.env.m60-pool` fixes it: 262144 context, 100 % in VRAM, 24.4 tok/s decode, 281 tok/s prefill; `LLAMA_ARG_FIT_TARGET=1280` is the alternative (768 is not enough). The vision projector now runs on the CPU.
 
 
 The Ollama instances of N04-RTX, N02-M60 and N11-M10 and the state of the deployment repository
