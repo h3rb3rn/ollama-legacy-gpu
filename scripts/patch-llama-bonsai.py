@@ -88,6 +88,9 @@ def main() -> int:
                         help="Apply only layers 001..N (bisection of output differences; default: all)")
     args = parser.parse_args()
 
+    if args.max_layer == 0:
+        print("--max-layer 0: no Bonsai layer applied (bisection baseline)")
+        return 0
     patches = [p for p in sorted(args.patches.glob("[0-9][0-9][0-9]-*.patch")) if int(p.name[:3]) <= args.max_layer]
     if not patches:
         print(f"ERROR: no patches in {args.patches}", file=sys.stderr)
