@@ -449,3 +449,11 @@ All six outputs are identical to stock. The gpt-oss gain comes from the fork's G
 `phi4:14b` aborts during model load with `GGML_ABORT("fatal error")` at `ggml/src/ggml-impl.h:337` (graph hash set insert finds the table full) right after `common_params_fit_impl: getting device memory data`. It happens on stock ollama/ollama:0.40.19, the fork 0.40.18 and the fork 0.40.19, so it is an upstream llama.cpp (b12651/b12734) problem and not caused by the patches. `LLAMA_ARG_FIT=off` does not avoid it (still aborts). Not fixed; needs an upstream fix or a graph-size patch for this architecture.
 
 Follow-up: `phi4:14b` loads and answers correctly on stock ollama/ollama:0.24.0 (same 4x M10, same blobs), so the abort is a regression introduced between 0.24.0 and 0.40.x. Backtrace: `common_fit_params -> llama_init_from_model -> llama_context::sched_reserve -> resolve_fused_ops -> graph_reserve -> ggml_backend_sched_split_graph -> ggml_abort` (hash set full). Stock 0.40.19 fails identically. Next step would be to bisect llama.cpp between the 0.24.0 pin and b12734 or to raise the scheduler hash-set size for this graph.
+
+### Layer 021: scheduler hash set size*2 (fixes phi4:14b)
+
+`patches/bonsai/llama/021-sched-hash-set-2x.patch` creates the backend scheduler hash set with `graph_size*2` (the upstream code carries the FIXME "needs to be size*2 to account for leafs"). With a table of exactly `graph_size` entries `ggml_backend_sched_split_graph` aborted for phi4:14b. Only the table size changes, no numerics.
+
+- Build: GitHub run 47023499425; cuda12-maxwell `ghcr.io/h3rb3rn/ollama-legacy@sha256:119f5433e2121b3477833de054eeee5a63cb6b73034fcad93c281c166f485317` (tag `candidate-47023499425-1-cuda12-maxwell-native`).
+- N11 golden (temp 0, seed 1) 33dabdd4 vs 119f5433: qwen3.5:4b, qwen3.5:9b, gemma3:270m, gemma4:12b byte-identical; phi4:14b now runs (4.99 tok/s) where it aborted on every earlier build and on stock 0.40.19.
+- Rolled out to N11, N04, N02, N06 (all healthy, all GPUs seen). Smoke: qwen3.5:4b 12.8, qwen3.5:9b 17.7, phi4:14b 5.0, qwen3.6:35b (RTX pool) 89.8 tok/s.
