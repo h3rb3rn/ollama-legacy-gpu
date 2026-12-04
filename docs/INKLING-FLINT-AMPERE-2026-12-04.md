@@ -79,3 +79,9 @@ flint fits in two cards only with a few layers' experts in system memory (`24 la
 3. Next step (not done; with the draft model off, two cards already give 16.5 tok/s): make the fit place layers contiguously on multi-GPU for looped architectures (fork patch of the fit, since `LLAMA_ARG_FIT=off` plus manual split fails behind Ollama's launcher), then re-measure the split count and decode speed; alternatively keep inkling on two cards (6.5 tok/s) which is not usable for agents.
 4. KV q8_0 / q4_0 with inkling-2-mini returns HTTP 500 / an empty answer on stock Ollama 0.40.19 as well (upstream bug, not caused by the fork); keep f16 KV for this model.
 5. Practical setting for inkling-2-mini on two RTX 3060: `OLLAMA_DRAFT_NUM_PREDICT=0`, FA on, f16 KV: 20.9 tok/s prefill, 16.5 tok/s decode (instead of 6.5).
+
+## Dedicated inkling container (measured 2026-12-04)
+
+`llm-studio/worker-rtx/docker-compose.inkling.yml` on N04 (2x RTX 3060, `cuda13-rtx-0.40.19`, FA on, f16 KV, `OLLAMA_DRAFT_NUM_PREDICT=0`, ctx 8192, port 11440): prefill 20.9 tok/s, decode **16.3 tok/s** (200 tokens, answer correct), 48 graph splits, load 114 s. The container runs on demand (it shares the two 3060 with the pool instance `ollama`).
+
+Operations note: on 2026-12-04 the NVIDIA userland libraries on N04 and roland-ki-buechse were upgraded to 580.196.07 while the loaded kernel module is still 580.178.04. Running containers keep working, but the nvidia container runtime can no longer start new GPU containers (`Driver/library version mismatch`, missing persistenced socket). Workaround used until the next reboot: the old 580.178.04 libraries are copied from a running container, mounted read-only, and the device nodes are passed through with `runtime: runc` (override files `docker-compose.nvlibs-*.yml`).
