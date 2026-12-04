@@ -1,6 +1,6 @@
 # Fleet state (2026-12-03)
 
-> **Update 2026-12-03:** all hosts run Ollama v0.40.19 (llama.cpp b12734), Bonsai layers 001-021, digest-pinned in the Compose files (`*.bak-pre-*` backups next to them).
+> **Update 2026-12-04:** all hosts run Ollama v0.40.19 (llama.cpp b12734), Bonsai layers 001-021; the Compose files now reference the version tags `ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-0.40.19` (Tesla M10/M60: N11, N06, N02, and `ollama-m10` / `ollama-m60-guard` on N04) and `ghcr.io/h3rb3rn/ollama-legacy:cuda13-rtx-0.40.19` (RTX instances `ollama`, `ollama-2060a`, `ollama-2060b` on N04) instead of digests (backups `*.bak-pre-tags`); the tags point to `sha256:119f5433e212...` and `sha256:d969e2394ae5...`.
 > The tables further down are the state of 2026-10-08 (v0.40.1) and kept for the measurements.
 >
 > | Host | Image | Instances |
