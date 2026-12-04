@@ -27,7 +27,7 @@ What the model page says about inkling-2-mini: 26B parameters, 5.4B active, **12
 | fork cuda13, FA on | 2x 3060 | 20.6 | 6.5 | |
 | fork cuda12-maxwell, FA on | 2x 3060 | 20.6 | 6.3 | same as cuda13 |
 | fork cuda13, FA on, `LLAMA_ARG_NO_OP_OFFLOAD=1` | 2x 3060 | 20.6 | 6.7 | no effect |
-| fork cuda13, FA on, KV q8_0 / q4_0 | 2x 3060 | - | - | HTTP 500 / empty answer |
+| fork cuda13, FA on, KV q8_0 / q4_0 | 2x 3060 / 3 cards | - | - | HTTP 500 (first run) / empty answer (repeat on 3 cards, fork **and stock** `ollama/ollama:0.40.19`): upstream behaviour, not caused by the fork; log shows `dflash requires ctx_other to be set` while fitting the draft model |
 | fork cuda13, FA on | 1x 3060 (CPU overflow) | - | - | HTTP 500 |
 | fork cuda13, FA on | 3060, 3060, 2060 | 12.8 | 2.0 | |
 | fork cuda13, FA on | 3060, 3060, 2060, 2060 | 12.8 | 2.0 | fourth card stays empty |
@@ -36,6 +36,18 @@ What the model page says about inkling-2-mini: 26B parameters, 5.4B active, **12
 | fork, `LLAMA_ARG_FIT=off`, layer split, pipeline parallel 0/1, batch 128-1024 | 2 or 3 cards | - | - | HTTP 500: `cudaMalloc` out of memory (first card gets 10.3 GiB, `LLAMA_ARG_TENSOR_SPLIT` has no effect behind Ollama's wrapper; with pipeline parallelism the compute buffer alone is 13.4 GiB) |
 
 Reference on the same two 3060 (`qwen3.6:35b`, 21 GB, 3B active): stock 35.9 prefill / 3.3 decode, fork 50.3 / 32.6.
+
+### Speculative drafting (found later, 2026-12-04)
+
+Ollama starts inkling-2-mini with `--spec-draft-n-max 4 --spec-draft-model <blob>` (the model ships a DFlash draft model; its own 4-layer graph is loaded on the same cards). The fork switch `OLLAMA_DRAFT_NUM_PREDICT=0` removes it (`llama-server` is then started without `--spec-draft-*`). Same request, fork cuda13, FA on, ctx 8192:
+
+| Run | GPUs | Prefill tok/s | Decode tok/s | Graph splits |
+|---|---|---|---|---|
+| draft on (default) | 3060, 3060, 2060 | 12.8 | 2.0 | 447 |
+| `OLLAMA_DRAFT_NUM_PREDICT=0` | 3060, 3060 | 20.9 | **16.5** | 48 |
+| `OLLAMA_DRAFT_NUM_PREDICT=0` | 3060, 3060, 2060 | 13.0 | 2.4 | 447 |
+
+On two cards, switching the draft model off raises decode from 6.5 to 16.5 tok/s (2.5x) with the same output quality (answer text checked, temperature 0); on three cards the 447 splits of the main graph remain the limit. The stock equivalent of the switch was not tested.
 
 ### What the logs show
 
@@ -64,5 +76,6 @@ flint fits in two cards only with a few layers' experts in system memory (`24 la
 
 1. inkling-2-mini is slow on our RTX cards because of its looped graph on multiple cards behind Gen1 x1 links (hundreds of device switches per token) and, on two cards, because part of the experts runs on the CPU. It is not an Ampere compute problem: the same cards run flint-1.1 (similar size, MoE) at ~75 tok/s.
 2. The advertised speed refers to Apple unified memory / DGX Spark; it cannot be reproduced on this hardware without a contiguous layer placement.
-3. Next step (not done): make the fit place layers contiguously on multi-GPU for looped architectures (fork patch of the fit, since `LLAMA_ARG_FIT=off` plus manual split fails behind Ollama's launcher), then re-measure the split count and decode speed; alternatively keep inkling on two cards (6.5 tok/s) which is not usable for agents.
-4. KV q8_0 / q4_0 with inkling-2-mini returns HTTP 500 / an empty answer (bug, not analysed).
+3. Next step (not done; with the draft model off, two cards already give 16.5 tok/s): make the fit place layers contiguously on multi-GPU for looped architectures (fork patch of the fit, since `LLAMA_ARG_FIT=off` plus manual split fails behind Ollama's launcher), then re-measure the split count and decode speed; alternatively keep inkling on two cards (6.5 tok/s) which is not usable for agents.
+4. KV q8_0 / q4_0 with inkling-2-mini returns HTTP 500 / an empty answer on stock Ollama 0.40.19 as well (upstream bug, not caused by the fork); keep f16 KV for this model.
+5. Practical setting for inkling-2-mini on two RTX 3060: `OLLAMA_DRAFT_NUM_PREDICT=0`, FA on, f16 KV: 20.9 tok/s prefill, 16.5 tok/s decode (instead of 6.5).
