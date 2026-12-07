@@ -54,6 +54,19 @@ Built by run 47865655412 from revision `3eeb446` (tag `v0.40.21`, branch `releas
 
 Smoke test of both digests on N04 (`qwen3.5:9b`, 1008-token prompt): Maxwell image on Tesla M60 169 tok/s prefill / 21.4 decode, on RTX 2060 598 / 37.4; Ampere image on RTX 2060 641 / 37.0. The entrypoint log shows `OLLAMA_NUM_PARALLEL not set: using the GPU count (1)`.
 
+### Rollout of v0.40.21 (2026-12-07)
+
+| Host | Instances | Image | Notes |
+| --- | --- | --- | --- |
+| N06-M10 | `ollama` | cuda12-maxwell `sha256:e921173b...` | compose pinned by digest, `NUM_PARALLEL=1` kept (262144 context) |
+| N11-M10 | `ollama` | cuda12-maxwell `sha256:e921173b...` | same |
+| N02-M60 | pool + 8 single-GPU instances | cuda12-maxwell `sha256:e921173b...` | the single-GPU instances were on 0.40.19 before |
+| N04-RTX | `ollama` (:11434) | cuda13-ampere `sha256:0f1bac4a...` | llama-server wrapper replaced by `OLLAMA_LLAMA_SERVER_ARGS=--no-op-offload`, `NUM_PARALLEL=1` kept (qwen4 at 262144) |
+| N04-RTX | `ollama-rgtx` (:11435), `ollama-m60-guard` (:11442), `ollama-m10` (:11436) | cuda12-maxwell `sha256:e921173b...` | `rgtx`: wrapper replaced as above; `m60-guard`: `NUM_PARALLEL` now defaults to the GPU count (2) |
+| N03-M10 | - | - | not reachable by SSH on the day of the rollout |
+
+Rollback: every host keeps the previous image as local tag `ollama-legacy:rollback-*-pre-v0.40.21*`; the compose files have `.bak-pre-v0.40.21-bonsai-<date>` backups. The previous `cuda12-maxwell-0.40.21` build was `sha256:42e4e0af5643c094fc02cdb87d40a2df6802a3bf6fcb3a96bb1171b048cfe2f4`.
+
 ## Release v0.40.19 (2026-12-03)
 
 Built by run 47023499425 from revision `b465da5` (tag `v0.40.19`), version tags assigned by the retag-only dispatch of `build.yml` (run 47114537633):
