@@ -47,7 +47,7 @@ if [[ "$AUTODETECT" == "1" ]] && [[ -x "$DETECT_SCRIPT" ]]; then
     "$DETECT_SCRIPT" "$CONFIG_FILE" 2>&1 || DETECT_RC=$?
     if [[ "$DETECT_RC" == "3" ]]; then
         echo "[entrypoint] FATAL: no visible GPU is supported by this image (see gpu-detect output)." >&2
-        echo "[entrypoint] Use the matching build (cuda12-maxwell: CC 5.0-9.0, cuda13-rtx: CC 7.5+) or set OLLAMA_UNSUPPORTED_GPU=ignore." >&2
+        echo "[entrypoint] Use the matching build (cuda12-maxwell: CC 5.0-9.0, cuda13-ampere: CC 7.5+) or set OLLAMA_UNSUPPORTED_GPU=ignore." >&2
         exit 3
     elif [[ "$DETECT_RC" == "0" ]]; then
         echo "[entrypoint] GPU config written to $CONFIG_FILE"
@@ -83,10 +83,30 @@ if [[ -f "$SCALE_OVERRIDE" ]]; then
     export OLLAMA_LAYER_OVERHEAD_SCALE="$CACHED_SCALE"
 fi
 
+# ── Default parallel slots = number of GPUs of this instance ──────────────────
+# An instance that spans N GPUs serves N requests at once unless the operator set OLLAMA_NUM_PARALLEL.
+# Measured on Tesla M10 (qwen3.5:9b, 4 requests): NUM_PARALLEL=4 on one chip gives +57 % aggregate decode over NUM_PARALLEL=1.
+# Each slot has its own KV cache (n_ctx = num_ctx x parallel): a model that needs most of the VRAM for a long context must set
+# OLLAMA_NUM_PARALLEL=1 (or lower OLLAMA_CONTEXT_LENGTH); OLLAMA_NUM_PARALLEL_CAP=<n> limits the automatic value.
+if [[ -z "${OLLAMA_NUM_PARALLEL:-}" ]]; then
+    _ngpu=0
+    if [[ -n "${CUDA_VISIBLE_DEVICES:-}" && "${CUDA_VISIBLE_DEVICES}" != "-1" && "${CUDA_VISIBLE_DEVICES}" != "all" ]]; then
+        _ngpu=$(echo "$CUDA_VISIBLE_DEVICES" | tr ',' '\n' | grep -c .)
+    elif command -v nvidia-smi >/dev/null 2>&1; then
+        _ngpu=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ' || true)
+    fi
+    if [[ "${_ngpu:-0}" -ge 1 ]]; then
+        [[ -n "${OLLAMA_NUM_PARALLEL_CAP:-}" && "$_ngpu" -gt "${OLLAMA_NUM_PARALLEL_CAP}" ]] && _ngpu="${OLLAMA_NUM_PARALLEL_CAP}"
+        export OLLAMA_NUM_PARALLEL="$_ngpu"
+        echo "[entrypoint] OLLAMA_NUM_PARALLEL not set: using the GPU count (${_ngpu})"
+    fi
+fi
+
 echo "[entrypoint] Effective GPU config:"
 _cvd="${CUDA_VISIBLE_DEVICES:-<not set: all GPUs>}"
 echo "  CUDA_VISIBLE_DEVICES     = ${_cvd:0:60}..."
 echo "  OLLAMA_GPU_TIER_THRESHOLD = ${OLLAMA_GPU_TIER_THRESHOLD:-0}"
+echo "  OLLAMA_NUM_PARALLEL      = ${OLLAMA_NUM_PARALLEL:-<not set>}"
 echo "  OLLAMA_FLASH_ATTENTION   = ${OLLAMA_FLASH_ATTENTION:-<not set>}"
 echo "  OLLAMA_FAST_POOL_VRAM_GB = ${OLLAMA_FAST_POOL_VRAM_GB:-<not set>}"
 echo "  OLLAMA_LAYER_OVERHEAD_SCALE = ${OLLAMA_LAYER_OVERHEAD_SCALE:-1.4}"

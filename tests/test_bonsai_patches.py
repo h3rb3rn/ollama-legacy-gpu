@@ -75,17 +75,17 @@ class BonsaiPatchSeries(unittest.TestCase):
             self.assertIn(needle, text)
 
     def test_dockerfiles_no_longer_swap_the_source_tree(self):
-        for name in ('cuda12-maxwell', 'cuda13-rtx', 'cuda11-legacy'):
+        for name in ('cuda12-maxwell', 'cuda13-ampere', 'cuda11-kepler'):
             text = (ROOT / 'dockerfiles' / f'Dockerfile.{name}').read_text()
             self.assertNotIn('prepare-bonsai', text, name)
             self.assertNotIn('FETCHCONTENT_SOURCE_DIR_LLAMA_CPP=/src', text, name)
-        for name in ('cuda12-maxwell', 'cuda13-rtx'):
+        for name in ('cuda12-maxwell', 'cuda13-ampere'):
             text = (ROOT / 'dockerfiles' / f'Dockerfile.{name}').read_text()
             self.assertIn('patch-llama-bonsai.py /src', text, name)
             # runs before the fork's own llama.cpp patches
             self.assertLess(text.index('patch-llama-bonsai.py /src'), text.index('patch-llama-tier-fitting.py /src'))
-        legacy = (ROOT / 'dockerfiles' / 'Dockerfile.cuda11-legacy').read_text()
-        self.assertIn('BONSAI=ON is not supported for cuda11-legacy', legacy)
+        legacy = (ROOT / 'dockerfiles' / 'Dockerfile.cuda11-kepler').read_text()
+        self.assertIn('BONSAI=ON is not supported for cuda11-kepler', legacy)
 
 
 class PatchScriptMechanics(unittest.TestCase):

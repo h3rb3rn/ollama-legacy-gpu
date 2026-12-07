@@ -1,13 +1,13 @@
 # Fleet state (2026-12-03)
 
-> **Update 2026-12-04:** all hosts run Ollama v0.40.19 (llama.cpp b12734), Bonsai layers 001-021; the Compose files now reference the version tags `ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-0.40.19` (Tesla M10/M60: N11, N06, N02, and `ollama-m10` / `ollama-m60-guard` on N04) and `ghcr.io/h3rb3rn/ollama-legacy:cuda13-rtx-0.40.19` (RTX instances `ollama`, `ollama-2060a`, `ollama-2060b` on N04) instead of digests (backups `*.bak-pre-tags`); the tags point to `sha256:119f5433e212...` and `sha256:d969e2394ae5...`.
+> **Update 2026-12-04:** all hosts run Ollama v0.40.19 (llama.cpp b12734), Bonsai layers 001-021; the Compose files now reference the version tags `ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-0.40.19` (Tesla M10/M60: N11, N06, N02, and `ollama-m10` / `ollama-m60-guard` on N04) and `ghcr.io/h3rb3rn/ollama-legacy:cuda13-ampere-0.40.19` (RTX instances `ollama`, `ollama-2060a`, `ollama-2060b` on N04) instead of digests (backups `*.bak-pre-tags`); the tags point to `sha256:119f5433e212...` and `sha256:d969e2394ae5...`.
 > The tables further down are the state of 2026-10-08 (v0.40.1) and kept for the measurements.
 >
 > | Host | Image | Instances |
 > |---|---|---|
 > | N11-M10 | `cuda12-maxwell-0.40.19` (`sha256:119f5433e212...`) | `ollama` (4x M10), `GGML_CUDA_MMQ_MOE_MAXWELL=1` |
 > | N06-M10 | local tag `0.40.19-n06-119f5433` (same digest) | `ollama` (M10), `GGML_CUDA_MMQ_MOE_MAXWELL=1` |
-> | N04-RTX | RTX instances `ollama`, `ollama-2060a`, `ollama-2060b`: `cuda13-rtx-0.40.19` (`sha256:d969e2394ae5...`); `ollama-m10`, `ollama-m60-guard`: `cuda12-maxwell-0.40.19` | MMQ switch on the two Tesla instances |
+> | N04-RTX | RTX instances `ollama`, `ollama-2060a`, `ollama-2060b`: `cuda13-ampere-0.40.19` (`sha256:d969e2394ae5...`); `ollama-m10`, `ollama-m60-guard`: `cuda12-maxwell-0.40.19` | MMQ switch on the two Tesla instances |
 > | N02-M60 | `cuda12-maxwell-0.40.19` | pool `ollama-m60-pool` (:11434) and `ollama-m60-gpu4..11`; single-GPU endpoints with `GGML_CUDA_MMQ_MOE_MAXWELL=1` and `LLAMA_INPUT_LAYER_GPU=0` |
 >
 > **N02 pool fixed (2026-12-03):** `qwen3.6:35b` at `num_ctx 262144` on the 4x M60 pool failed with `CUDA error: out of memory` (also on 0.40.18, independent of the MMQ switch). `LLAMA_ARG_MMPROJ_OFFLOAD=false` in `.env.m60-pool` fixes it: 262144 context, 100 % in VRAM, 24.4 tok/s decode, 281 tok/s prefill; `LLAMA_ARG_FIT_TARGET=1280` is the alternative (768 is not enough). The vision projector now runs on the CPU.

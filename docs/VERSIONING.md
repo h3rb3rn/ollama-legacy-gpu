@@ -36,7 +36,7 @@ them. The tags of the older bases point to the state at which the release workfl
 | `candidate-<run id>-<attempt>-<variant>-native` | immutable build of one workflow run; the digest is the reference |
 | `<variant>-latest` | only set by the promotion job after hardware validation and rollout (disabled without a configured GPU runner inventory) |
 
-`<variant>` is `cuda12-maxwell`, `cuda11-legacy` or `cuda13-rtx`. The workflow resolves the newest published Ollama release, so the version tag follows
+`<variant>` is `cuda12-maxwell` (Maxwell), `cuda11-kepler` (Kepler) or `cuda13-ampere` (Ampere). Until 0.40.19 these were `cuda11-legacy` and `cuda13-rtx`; the old `cuda13-rtx-*` tags remain as aliases of the same digests. The workflow resolves the newest published Ollama release, so the version tag follows
 that release, not the base that was validated on the hosts: run 37744806101 (revision `b22a75e`) built Ollama v0.40.1 (tag `cuda12-maxwell-0.40.1`), while
 the digest deployed on N04-RTX is the v0.40.0 build of run 37688616665, which predates the version tags and is reachable only through its candidate tag
 `candidate-37688616665-1-cuda12-maxwell-native`. The v0.40.1 build was validated on the four N04-RTX instances on 2026-10-08, is tagged `v0.40.1` (revision `b22a75e`) and runs on all three hosts. All hosts now run the GitHub-built digest of run 37744806101 (v0.40.1). The local images used earlier

@@ -149,7 +149,7 @@ docker exec ollama python3 /usr/local/bin/check-cuda-flash-attn.py
 Build the validated combination with:
 
 ```sh
-docker build -f dockerfiles/Dockerfile.cuda13-rtx \
+docker build -f dockerfiles/Dockerfile.cuda13-ampere \
   --build-arg OLLAMA_VERSION=v0.34.1 --build-arg BONSAI=ON \
   --build-arg 'CUDA_ARCHITECTURES=75-real;86-real' \
   --build-arg GGML_CUDA_FA=ON --build-arg JOBS=4 \

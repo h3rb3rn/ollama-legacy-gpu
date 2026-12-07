@@ -4,6 +4,17 @@ All notable changes to this fork are documented here.
 
 ---
 
+## [Unreleased] - 2026-12-07
+
+- **Based on Ollama v0.40.21 (llama.cpp b12973):** the Bonsai/Maxwell series 001-021 is ported (b12734 series archived in `docs/evidence/b12734-series/`).
+- **Layer 022 `maxwell-wide-kq-mmvq` (opt-in `GGML_CUDA_MMVQ_WIDE`):** wide-load K-quant matrix-vector kernels for sm_50/52 including multi-column variants; `qwen4` on 4x Tesla M10: decode 11.8 -> 15.2 tok/s (+29 %), prefill unchanged. Evidence: `docs/evidence/maxwell-wide-kq-mmvq-RESULT.md`.
+- **Layer 023 `qwen4exp-qsa-gather` (opt-in `LLAMA_QSA_GATHER`):** gather attention for the QSA selection. Neutral on RTX (the f16-KV sparse MMA kernel already skips masked blocks), 5 % slower than the wide kernel alone on M10: off by default. A fused FP32 K*Q GEMM did not beat MMQ/cuBLAS (`docs/evidence/maxwell-kq-gemm-023-negative/`).
+- **Env passthrough (`patch-ollama-env-passthrough.py`):** `OLLAMA_LOAD_MODE`, `OLLAMA_USE_MLOCK`, `OLLAMA_NUM_GPU`, `OLLAMA_LLAMA_SERVER_ARGS` reach the llama-server runner; no wrapper script around the binary is needed any more.
+- **`OLLAMA_NUM_PARALLEL` defaults to the number of GPUs of the instance** (entrypoint; an explicit value wins, `OLLAMA_NUM_PARALLEL_CAP` limits it). Measured on one Tesla M10 (`qwen3.5:9b`, 4 requests): 7.4 -> 11.5 tok/s; four single-GPU instances: 27.0 tok/s (3.7x). Every slot has its own KV cache, so instances with one very long context (e.g. `qwen4` at 262144) set `OLLAMA_NUM_PARALLEL=1`.
+- **Renamed image classes:** `cuda13-rtx` -> `cuda13-ampere`, `cuda11-legacy` -> `cuda11-kepler` (`cuda12-maxwell` unchanged). The old `cuda13-rtx-*` tags remain as aliases.
+- **Build pitfall:** a ccache hit from a `GGML_CUDA_FA=OFF` build produced `libggml-cuda.so` whose Flash Attention kernels (head size 128/256) were trap stubs: `flash_attn_ext_f16 has no device code compatible with CUDA arch ...` at the first request. Check a new image with `cuobjdump -sass -arch sm_75 libggml-cuda.so` (the `flash_attn_ext_f16` kernels must contain `HMMA`).
+- **Benchmarks (N04, `qwen4:35b-a3b`, OpenCode, 4 parallel prompts, 3 RTX):** old image 20.2 tok/s, new image 25.3 (`NUM_PARALLEL=1`), 28.5 (`NUM_PARALLEL=4`), two instances on 6 RTX 31.7; GPU utilisation stays at about 30 % because the layer split runs one GPU at a time.
+
 ## [Unreleased] - 2026-12-03
 
 - **Investigation (branch `investigate/inkling-2-mini`, 2026-12-04):** `inkling-2-mini` reaches only 2-6.5 tok/s on the N04 RTX cards (stock 1.9-5.0) because the looped graph has 447 device splits with three cards (48 with two) behind Gen1 x1 links and, with two cards, experts run on the CPU; `flint-1.1:40b-a2b-q4_K_M` runs at ~75 tok/s decode and ~1100 tok/s prefill on three cards (fork up to 63x faster prefill than stock). With the draft model of inkling-2-mini switched off (`OLLAMA_DRAFT_NUM_PREDICT=0`) the two-card decode rises from 6.5 to 16.5 tok/s; the q8_0/q4_0 KV failure is upstream (stock identical). Full tables with settings: [docs/INKLING-FLINT-AMPERE-2026-12-04.md](docs/INKLING-FLINT-AMPERE-2026-12-04.md).

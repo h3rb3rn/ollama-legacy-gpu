@@ -20,7 +20,7 @@ services:
       - OLLAMA_KEEP_ALIVE=30m
       - OLLAMA_LOAD_TIMEOUT=10m
       - OLLAMA_MAX_LOADED_MODELS=1
-      - OLLAMA_NUM_PARALLEL=1
+      # OLLAMA_NUM_PARALLEL unset: the entrypoint uses the GPU count of the instance (set 1 for one very long context)
       - OLLAMA_SCHED_SPREAD=true
       - OLLAMA_KV_CACHE_TYPE=q4_0
       - OLLAMA_FLASH_ATTENTION=1

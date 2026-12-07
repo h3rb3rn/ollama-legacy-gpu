@@ -70,7 +70,7 @@ llama.cpp:
 
 ## Which patches each image gets
 
-| Patch | cuda11-legacy | cuda12-maxwell | cuda13-rtx |
+| Patch | cuda11-kepler | cuda12-maxwell | cuda13-ampere |
 | --- | --- | --- | --- |
 | tier-fitting, fit-nextn, input-gpu, pipeline-parallel, vmm-peer-access, kolibri1, jev-decision, jinja-tojson | yes | yes | yes |
 | fa, dynamic-pool, batch | yes | yes | yes |

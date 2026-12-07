@@ -3,7 +3,7 @@
 
 services:
   ollama:
-    image: ghcr.io/h3rb3rn/ollama-legacy:cuda11-legacy-latest
+    image: ghcr.io/h3rb3rn/ollama-legacy:cuda11-kepler-latest
     container_name: ollama
     restart: unless-stopped
     ports:

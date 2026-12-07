@@ -3,7 +3,7 @@
 patch-llama-nccl-config.py — lets llama.cpp build against NCCL older than 2.17.
 
 llama.cpp b12111 (Ollama v0.40.15) sets `ncclConfig_t::maxCTAs` for the NVIDIA DGX Spark, so it does not take 64
-channels there. That member exists from NCCL 2.17 on. Ubuntu 22.04 (the base of the cuda12-maxwell and cuda11-legacy
+channels there. That member exists from NCCL 2.17 on. Ubuntu 22.04 (the base of the cuda12-maxwell and cuda11-kepler
 images) ships NCCL 2.16.5, and nvcc stops with `class "ncclConfig_v21400" has no member "maxCTAs"`.
 
 The patch compiles the DGX Spark setting only when the NCCL headers have the member (NCCL_VERSION_CODE >= 2.17.1).

@@ -24,7 +24,7 @@ class HardwareGate(unittest.TestCase):
             inventory.validate(self.rows[1:])
 
     def test_cuda13_cannot_be_assigned_to_maxwell(self):
-        self.rows[1]['variant'] = 'cuda13-rtx'
+        self.rows[1]['variant'] = 'cuda13-ampere'
         with self.assertRaises(ValueError):
             inventory.validate(self.rows)
 
