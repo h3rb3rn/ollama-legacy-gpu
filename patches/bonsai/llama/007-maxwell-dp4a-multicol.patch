@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 9be863f47..12e80d670 100644
+index 05686bf24..b8fff3187 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -800,6 +800,19 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
+@@ -841,6 +841,19 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
  
  #if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
      return __dp4a(a, b, c);
@@ -23,16 +23,16 @@ index 9be863f47..12e80d670 100644
      const int8_t * a8 = (const int8_t *) &a;
      const int8_t * b8 = (const int8_t *) &b;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 96551b5f4..634988486 100644
+index 78742fda7..f6e5c4dcd 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2655,7 +2655,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -2346,7 +2346,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
  
      // [maxwell-opt] repacked PQ2_0 weight: the FP32 decode kernel for one column, cuBLAS (planar dequantization) otherwise
      if (ggml_cuda_mwp_is_planar(src0)) {
 -        if (ne11 == 1 && ne12 == 1 && ne13 == 1 && ggml_cuda_mwp_mul_mat_vec(ctx, src0, src1, dst, nullptr)) {
 +        if (ne12 == 1 && ne13 == 1 && ggml_cuda_mwp_mul_mat_vec(ctx, src0, src1, dst, nullptr)) {
-             return;
+             return false;
          }
          ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
 diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu

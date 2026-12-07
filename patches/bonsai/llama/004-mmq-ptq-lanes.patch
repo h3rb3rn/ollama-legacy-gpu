@@ -484,7 +484,7 @@ index 9a5a6a405..e61197e4e 100644
          const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
      GGML_UNUSED(x_gate);
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index c9bcbc2aa..53f47a00a 100644
+index e58c2fc77..12c8e2652 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -13,6 +13,12 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
@@ -500,7 +500,7 @@ index c9bcbc2aa..53f47a00a 100644
          case GGML_TYPE_Q4_0:
              mul_mat_q_case<GGML_TYPE_Q4_0, GGML_PREC_Q8>(ctx, args, stream);
              break;
-@@ -402,6 +408,8 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
+@@ -407,6 +413,8 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
      switch (type) {
          case GGML_TYPE_Q1_0:
          case GGML_TYPE_Q2_0:
@@ -510,7 +510,7 @@ index c9bcbc2aa..53f47a00a 100644
          case GGML_TYPE_Q4_1:
          case GGML_TYPE_Q5_0:
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 5030ae1da..e8ed70b7e 100644
+index 3bf2defde..dff772eb5 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -65,6 +65,8 @@ static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
@@ -579,10 +579,10 @@ index 5030ae1da..e8ed70b7e 100644
  extern DECL_MMQ_CASE(GGML_TYPE_Q4_1);
  extern DECL_MMQ_CASE(GGML_TYPE_Q5_0);
 diff --git a/ggml/src/ggml-cuda/template-instances/generate_cu_files.py b/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
-index f49a015ae..b49112618 100755
+index eeabf4163..38c73a080 100755
 --- a/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
 +++ b/ggml/src/ggml-cuda/template-instances/generate_cu_files.py
-@@ -37,6 +37,8 @@ SOURCE_FATTN_MMA_CASE = "DECL_FATTN_MMA_F16_CASE({head_size_kq}, {head_size_v},
+@@ -39,6 +39,8 @@ SOURCE_FATTN_MMA_CASE = "DECL_FATTN_MMA_F16_CASE({head_size_kq}, {head_size_v},
  TYPES_MMQ = [
      "GGML_TYPE_Q1_0",
      "GGML_TYPE_Q2_0",

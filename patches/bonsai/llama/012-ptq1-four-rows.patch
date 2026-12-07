@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b68992a00..505c5a318 100644
+index ae55b197c..7bb57d929 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -648,6 +648,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
+@@ -669,6 +669,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
                  if (small_k) {
                      return nwarps;
                  }

@@ -711,7 +711,7 @@ index 594da2683..d5ebf00f3 100644
 +    *s = sumf;
 +}
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index ba075ff8d..fca95295e 100644
+index 56943f0cd..c7b0891ac 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -234,12 +234,34 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
@@ -797,7 +797,7 @@ index ba075ff8d..fca95295e 100644
      const struct ggml_compute_params * params,
      struct ggml_tensor * dst,
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index f984f13a6..c3dfd7b6f 100644
+index d960e94c4..e2eb00388 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -674,7 +674,10 @@ void ggml_compute_forward_add(

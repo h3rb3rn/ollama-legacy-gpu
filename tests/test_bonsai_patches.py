@@ -40,7 +40,7 @@ def run(root, patches):
 class BonsaiPatchSeries(unittest.TestCase):
     def test_series_files_are_unified_diffs_in_order(self):
         names = sorted(p.name for p in SERIES.glob('*.patch'))
-        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch', '004-mmq-ptq-lanes.patch', '005-maxwell-planar.patch', '006-cublas-slabs.patch', '007-maxwell-dp4a-multicol.patch', '008-ptq-pair-tables.patch', '009-maxwell-prefill-gemm.patch', '010-ptq1-mmvq-geometry.patch', '011-ptq1-balanced-vecdot.patch', '012-ptq1-four-rows.patch', '013-maxwell-mmvq-two-rows.patch', '014-ptq1-pt-activations.patch', '015-maxwell-ptq1-generic-decode.patch', '016-maxwell-block-layout-gemm.patch', '017-pq2-r4.patch', '018-getrows-narrow-rows.patch', '019-backend-sampling-wide-chain-host.patch', '020-maxwell-moe-mmq.patch', '021-sched-hash-set-2x.patch'])
+        self.assertEqual(names, ['001-types.patch', '002-cpu.patch', '003-cuda.patch', '004-mmq-ptq-lanes.patch', '005-maxwell-planar.patch', '006-cublas-slabs.patch', '007-maxwell-dp4a-multicol.patch', '008-ptq-pair-tables.patch', '009-maxwell-prefill-gemm.patch', '010-ptq1-mmvq-geometry.patch', '011-ptq1-balanced-vecdot.patch', '012-ptq1-four-rows.patch', '013-maxwell-mmvq-two-rows.patch', '014-ptq1-pt-activations.patch', '015-maxwell-ptq1-generic-decode.patch', '016-maxwell-block-layout-gemm.patch', '017-pq2-r4.patch', '018-getrows-narrow-rows.patch', '019-backend-sampling-wide-chain-host.patch', '020-maxwell-moe-mmq.patch', '021-sched-hash-set-2x.patch', '022-maxwell-wide-kq-mmvq.patch', '023-qwen4exp-qsa-gather.patch'])
         for name in names:
             text = (SERIES / name).read_text()
             self.assertRegex(text, r'(?m)^diff --git a/\S+ b/\S+$', name)

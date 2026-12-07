@@ -1,5 +1,5 @@
 diff --git a/common/sampling.cpp b/common/sampling.cpp
-index 078bfd9..6b49a7b 100644
+index 078bfd984..6b49a7bae 100644
 --- a/common/sampling.cpp
 +++ b/common/sampling.cpp
 @@ -1097,3 +1097,25 @@ void common_sampling_add_grammar_triggers(common_params_sampling & sampling, con
@@ -29,7 +29,7 @@ index 078bfd9..6b49a7b 100644
 +    return greedy || params.top_k > 0;
 +}
 diff --git a/common/sampling.h b/common/sampling.h
-index f19bd27..f431d06 100644
+index f19bd27c4..f431d0613 100644
 --- a/common/sampling.h
 +++ b/common/sampling.h
 @@ -41,6 +41,9 @@ struct common_sampler * common_sampler_init(
@@ -43,10 +43,10 @@ index f19bd27..f431d06 100644
  
  // if is_generated is true, the token is accepted by the sampling chain, the reasoning budget sampler, and the grammar sampler
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 89f884e..5cb1c67 100644
+index d6be6561b..fe19717d3 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2019,6 +2019,9 @@ private:
+@@ -2072,6 +2072,9 @@ private:
              // TODO: check verify if this actually works with TTS
              use_backend_sampling &= task.type != SERVER_TASK_TYPE_TTS;
  

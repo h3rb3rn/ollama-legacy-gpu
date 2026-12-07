@@ -1,0 +1,534 @@
+diff --git a/ggml/src/ggml-cuda/mmvq-wide-maxwell.cuh b/ggml/src/ggml-cuda/mmvq-wide-maxwell.cuh
+new file mode 100644
+index 000000000..ee4f4fec0
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmvq-wide-maxwell.cuh
+@@ -0,0 +1,465 @@
++// [maxwell-opt] Wide-load K-quant matrix-vector kernels for cc < 6.1 (Tesla M10/M60), one activation column.
++//
++// The generic MMVQ kernel assigns 16 threads to one 256-weight super-block, each thread loading two 32-bit words per row plus
++// the packed scales. On Maxwell (no dp4a, 2 MiB L2, small SMs) that is bound by load-instruction count and by the 128-thread
++// block with a shared-memory reduction per row pair, not by DRAM: it reaches 15-35 % of the memory bandwidth on MoE experts and
++// large projections. These kernels instead let one lane own a whole 32-byte quant group (Q4_K: 64 weights) loaded with 16-byte
++// loads, keep four rows in flight per warp, stage the activations once per block in shared memory and reduce with warp shuffles.
++//
++// Numerics: the integer dot products are exact and identical to the generic kernel (same per-sub-block sums, same d8 * (dot * sc)
++// terms); only the order in which the per-lane float partial sums are added differs (relative difference ~2e-7).
++// Because that is not bit-identical, the path is opt-in: GGML_CUDA_MMVQ_WIDE=1 (MoE experts incl. fused gate+up, and dense Q4_K on sm_50),
++// =2 additionally dense Q6_K (experimental: slower on the 248k-row output projection). GGML_CUDA_MMVQ_WIDE_CMP=1 re-runs every
++// launch with the generic kernel and reports mismatches (debug), GGML_CUDA_MMVQ_WIDE_DEBUG=1 prints the launch shapes. Types: Q4_K (incl. fused gate+up), Q6_K. Anything else, cc >= 6.1 and fused bias/scale/shared
++// expert launches use the unchanged generic kernel.
++#pragma once
++
++#include "common.cuh"
++#include "vecdotq.cuh"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++// Exact FP32-FMA variant for >= 2 columns (bit-identical to the dp4a path). Measured neutral-to-slower on M10 (the kernel is ALU-bound either way), so off.
++#ifndef MMVQ_WIDE_FP32_MULTI
++#define MMVQ_WIDE_FP32_MULTI 0
++#endif
++
++static thread_local bool ggml_cuda_mmvq_wide_bypass = false;
++static bool ggml_cuda_mmvq_wide_cmp() { static const bool v = getenv("GGML_CUDA_MMVQ_WIDE_CMP") != nullptr; return v; }
++
++// GGML_CUDA_MMVQ_WIDE_MULTI=1 (default when GGML_CUDA_MMVQ_WIDE is set): also take dense ncols_dst 2..8 (batched decode, speculative verify)
++static int ggml_cuda_mmvq_wide_multi_mode() {
++    static const int v = [] { const char * s = getenv("GGML_CUDA_MMVQ_WIDE_MULTI"); return s ? atoi(s) : 1; }();
++    return v;
++}
++
++static int ggml_cuda_mmvq_wide_mode() {
++    static const int mode = [] {
++        const char * s = getenv("GGML_CUDA_MMVQ_WIDE");
++        return s ? atoi(s) : 0;
++    }();
++    return mode;
++}
++
++// activations: K bytes int8 | K/32 floats d8 | K/32 ints sum
++static __device__ __forceinline__ void mmvq_wide_stage_y(const block_q8_1 * __restrict__ y, const int nblk, int * __restrict__ ysi, float * __restrict__ yd, int * __restrict__ ysum, const bool sync = true) {
++    for (int b = threadIdx.x; b < nblk; b += blockDim.x) {
++        const block_q8_1 & q = y[b];
++        int s = 0;
++#pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            const int v = ((const int *) q.qs)[j];
++            ysi[b*8 + j + (b >> 1)] = v;   // pad 1 int per q8_1 block pair: conflict-free (sb,g) lane reads
++            s = ggml_cuda_dp4a(0x01010101, v, s);
++        }
++        ysum[b] = s;
++        yd[b]   = __low2float(q.ds);
++    }
++    if (sync) {
++        __syncthreads();
++    }
++}
++
++static __device__ __forceinline__ float mmvq_wide_glu(const ggml_glu_op op, const float limit, float up, const float gate) {
++    switch (op) {
++        case GGML_GLU_OP_SWIGLU:       return up * ggml_cuda_op_silu_single(gate);
++        case GGML_GLU_OP_GEGLU:        return up * ggml_cuda_op_gelu_single(gate);
++        case GGML_GLU_OP_SWIGLU_OAI:   return ggml_cuda_op_swiglu_oai_single(gate, up);
++        case GGML_GLU_OP_SWIGLU_CLAMP: return ggml_cuda_op_swiglu_clamp_single(gate, up, limit);
++        default:                       return up * gate;
++    }
++}
++
++// Q4_K: lane = (super-block within a pass of 8) * 4 + quant group g; group g holds the nibbles of q8_1 blocks 2g (low) and 2g+1 (high).
++// Block: 128 threads = 4 warps, each warp R rows; grid (ceil(nrows / (4 R)), nchannels_dst, nsamples).
++template <int R, bool GATE, int NC = 1>
++__launch_bounds__(128, 4)
++static __global__ void mmvq_wide_q4_K(
++        const void * __restrict__ vx_ptr, const void * __restrict__ vy_ptr, const int32_t * __restrict__ ids,
++        const void * __restrict__ vgate_ptr, const ggml_glu_op glu_op, const float glu_limit, float * __restrict__ dst,
++        const uint32_t ncols_x, const uint32_t nrows_x, const uint3 nchannels_y, const uint32_t stride_row_x,
++        const uint3 channel_ratio, const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
++        const uint3 sample_ratio, const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst,
++        const uint32_t stride_col_y, const uint32_t stride_col_dst) {
++    extern __shared__ int mmvq_wide_smem[];
++    const int nsb  = ncols_x / QK_K;
++    const int nblk = ncols_x / QK8_1;
++    // NC activation columns, each: K bytes int8 | nblk floats d8 | nblk ints sum
++    int   * ysi0  = mmvq_wide_smem;
++    float * yd0   = (float *) (ysi0 + nblk*8 + (nblk >> 1));
++    int   * ysum0 = (int *) (yd0 + nblk);
++    const int cstride = nblk*10 + (nblk >> 1);
++
++    const uint32_t channel_dst = blockIdx.y;
++    const uint32_t sample_dst  = blockIdx.z;
++    const uint32_t channel_x   = ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
++    const uint32_t channel_y   = ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
++    const uint32_t sample_x    = fastdiv(sample_dst, sample_ratio);
++    const uint32_t sample_y    = sample_dst;
++
++#pragma unroll
++    for (int c = 0; c < NC; ++c) {
++        mmvq_wide_stage_y((const block_q8_1 *) vy_ptr + sample_y*stride_sample_y + channel_y*stride_channel_y + (size_t) c*stride_col_y, nblk,
++            ysi0 + c*cstride, yd0 + c*cstride, ysum0 + c*cstride, false);
++    }
++    __syncthreads();
++
++    // small K: nsb in {1,2,4} -> a row needs only 4*nsb lanes, so one warp works on 32/(4*nsb) rows at once
++    const int nsbp = (nsb == 1 || nsb == 2 || nsb == 4) ? nsb : 8;
++    const int W    = 4*nsbp;
++    const int rpw  = 32 / W;
++    const int lane_all = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    const int rsub = lane_all / W;
++    const int lane = lane_all % W;
++    const int row0 = (blockIdx.x*4 + warp) * R * rpw + rsub;
++    const int g    = lane & 3;
++    const int k2   = (g & 1) * 2;
++
++    float acc[R][NC], accg[R][NC];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int c = 0; c < NC; ++c) { acc[r][c] = 0.0f; accg[r][c] = 0.0f; }
++    }
++
++    const block_q4_K * wx = (const block_q4_K *) vx_ptr + sample_x*stride_sample_x + channel_x*stride_channel_x;
++    const block_q4_K * wg = GATE ? (const block_q4_K *) vgate_ptr + sample_x*stride_sample_x + channel_x*stride_channel_x : nullptr;
++
++    for (int sb0 = 0; sb0 < nsb; sb0 += nsbp) {
++        const int sb = sb0 + (lane >> 2);
++        if (sb >= nsb) {
++            break;
++        }
++        const int blk = sb*8 + 2*g;
++
++#pragma unroll
++        for (int t = 0; t < (GATE ? 2 : 1); ++t) {
++            const block_q4_K * W = t == 0 ? wx : wg;
++            uint4 hdr[R], qa[R], qb[R];
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                const int row = row0 + r*rpw;
++                if (row < (int) nrows_x) {
++                    const block_q4_K * b = W + (size_t) row*stride_row_x + sb;
++                    hdr[r] = __ldg((const uint4 *) b);
++                    qa[r]  = __ldg((const uint4 *) (b->qs + 32*g));
++                    qb[r]  = __ldg((const uint4 *) (b->qs + 32*g + 16));
++                } else {
++                    hdr[r] = make_uint4(0, 0, 0, 0); qa[r] = hdr[r]; qb[r] = hdr[r];
++                }
++            }
++            // NC >= 2: exact FP32 path. Nibbles/int8 become floats through the 2^23 magic number (PRMT + FADD), the sub-block dot
++            // products are FMAs of small integers (|sum| < 2^24, exact), so the results are bit-identical to the dp4a path while
++            // the weights are decoded once for all NC columns and the FMA pipe (4x the VMAD rate on Maxwell) does the work.
++            float dlf[R][NC], dhf[R][NC];
++            if constexpr ((MMVQ_WIDE_FP32_MULTI && NC >= 2 && !GATE)) {
++#pragma unroll
++                for (int r = 0; r < R; ++r) {
++#pragma unroll
++                    for (int c = 0; c < NC; ++c) { dlf[r][c] = 0.0f; dhf[r][c] = 0.0f; }
++                }
++#pragma unroll
++                for (int j = 0; j < 8; ++j) {
++                    float ylf[NC][4], yhf[NC][4];
++#pragma unroll
++                    for (int c = 0; c < NC; ++c) {
++                        const uint32_t ul = (uint32_t) ysi0[c*cstride + blk*8 + (blk >> 1) + j]       ^ 0x80808080u;
++                        const uint32_t uh = (uint32_t) ysi0[c*cstride + (blk + 1)*8 + (blk >> 1) + j] ^ 0x80808080u;
++#pragma unroll
++                        for (int k = 0; k < 4; ++k) {
++                            ylf[c][k] = __uint_as_float(__byte_perm(ul, 0x4B000000u, 0x7440 + k)) - 8388736.0f;
++                            yhf[c][k] = __uint_as_float(__byte_perm(uh, 0x4B000000u, 0x7440 + k)) - 8388736.0f;
++                        }
++                    }
++#pragma unroll
++                    for (int r = 0; r < R; ++r) {
++                        const uint32_t wj = j == 0 ? qa[r].x : j == 1 ? qa[r].y : j == 2 ? qa[r].z : j == 3 ? qa[r].w :
++                                            j == 4 ? qb[r].x : j == 5 ? qb[r].y : j == 6 ? qb[r].z : qb[r].w;
++                        const uint32_t wl = wj & 0x0F0F0F0F, wh = (wj >> 4) & 0x0F0F0F0F;
++                        float wlf[4], whf[4];
++#pragma unroll
++                        for (int k = 0; k < 4; ++k) {
++                            wlf[k] = __uint_as_float(__byte_perm(wl, 0x4B000000u, 0x7440 + k)) - 8388608.0f;
++                            whf[k] = __uint_as_float(__byte_perm(wh, 0x4B000000u, 0x7440 + k)) - 8388608.0f;
++                        }
++#pragma unroll
++                        for (int c = 0; c < NC; ++c) {
++#pragma unroll
++                            for (int k = 0; k < 4; ++k) {
++                                dlf[r][c] = fmaf(wlf[k], ylf[c][k], dlf[r][c]);
++                                dhf[r][c] = fmaf(whf[k], yhf[c][k], dhf[r][c]);
++                            }
++                        }
++                    }
++                }
++            }
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                const uint32_t a = hdr[r].y, bb = hdr[r].z, c = hdr[r].w;
++                uint32_t sc0, sc1, m0, m1;
++                if (g < 2) {
++                    sc0 = (a  >> (8*k2)) & 63; sc1 = (a  >> (8*k2 + 8)) & 63;
++                    m0  = (bb >> (8*k2)) & 63; m1  = (bb >> (8*k2 + 8)) & 63;
++                } else {
++                    const uint32_t c0 = (c  >> (8*k2)) & 0xFF, c1 = (c  >> (8*k2 + 8)) & 0xFF;
++                    const uint32_t a0 = (a  >> (8*k2)) & 0xFF, a1 = (a  >> (8*k2 + 8)) & 0xFF;
++                    const uint32_t b0 = (bb >> (8*k2)) & 0xFF, b1 = (bb >> (8*k2 + 8)) & 0xFF;
++                    sc0 = (c0 & 0xF) | ((a0 >> 6) << 4); m0 = (c0 >> 4) | ((b0 >> 6) << 4);
++                    sc1 = (c1 & 0xF) | ((a1 >> 6) << 4); m1 = (c1 >> 4) | ((b1 >> 6) << 4);
++                }
++                uint32_t wl[8], wh[8];
++                if constexpr (!((MMVQ_WIDE_FP32_MULTI && NC >= 2 && !GATE))) {
++                    const uint32_t w[8] = { qa[r].x, qa[r].y, qa[r].z, qa[r].w, qb[r].x, qb[r].y, qb[r].z, qb[r].w };
++#pragma unroll
++                    for (int j = 0; j < 8; ++j) { wl[j] = w[j] & 0x0F0F0F0F; wh[j] = (w[j] >> 4) & 0x0F0F0F0F; }
++                }
++                const float2 dm = __half22float2(*(const half2 *) &hdr[r].x);
++#pragma unroll
++                for (int cc_ = 0; cc_ < NC; ++cc_) {
++                    const float d8lo = yd0[cc_*cstride + blk], d8hi = yd0[cc_*cstride + blk + 1];
++                    const int sumlo = ysum0[cc_*cstride + blk], sumhi = ysum0[cc_*cstride + blk + 1];
++                    const int * ylo = ysi0 + cc_*cstride + blk*8 + (blk >> 1);
++                    const int * yhi = ysi0 + cc_*cstride + (blk + 1)*8 + (blk >> 1);
++                    float sd;
++                    if constexpr ((MMVQ_WIDE_FP32_MULTI && NC >= 2 && !GATE)) {
++                        sd = d8lo * (dlf[r][cc_] * (float) sc0) + d8hi * (dhf[r][cc_] * (float) sc1);
++                    } else {
++                        int dl = 0, dh = 0;
++#pragma unroll
++                        for (int j = 0; j < 8; ++j) {
++                            dl = ggml_cuda_dp4a(wl[j], ylo[j], dl);
++                            dh = ggml_cuda_dp4a(wh[j], yhi[j], dh);
++                        }
++                        sd = d8lo * (dl * (int) sc0) + d8hi * (dh * (int) sc1);
++                    }
++                    const float sm  = d8lo * (sumlo * (int) m0) + d8hi * (sumhi * (int) m1);
++                    const float res = dm.x*sd - dm.y*sm;
++                    if (t == 0) { acc[r][cc_] += res; } else { accg[r][cc_] += res; }
++                }
++            }
++        }
++    }
++
++    dst += sample_dst*stride_sample_dst + channel_dst*stride_channel_dst;
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int cc_ = 0; cc_ < NC; ++cc_) {
++            float v = acc[r][cc_], vg = accg[r][cc_];
++#pragma unroll
++            for (int o = 16; o > 0; o >>= 1) {
++                if (o < W) {   // reduce inside the W lanes of one row
++                    v += __shfl_xor_sync(0xffffffff, v, o);
++                    if (GATE) { vg += __shfl_xor_sync(0xffffffff, vg, o); }
++                }
++            }
++            if (GATE) {
++                v = mmvq_wide_glu(glu_op, glu_limit, v, vg);
++            }
++            if (lane == 0 && row0 + r*rpw < (int) nrows_x) {
++                dst[(size_t) cc_*stride_col_dst + row0 + r*rpw] = v;
++            }
++        }
++    }
++}
++
++// Q6_K: lane = unit*8 + l8 with unit = (super-block within a pass of 2)*2 + half; a lane owns 4 consecutive weights of each of the four
++// 32-wide quarters of its half (16 weights). Super-blocks are 210 bytes (2-byte aligned), so the quants are read as 16-bit pairs.
++template <int R, int NC = 1>
++__launch_bounds__(128, 4)
++static __global__ void mmvq_wide_q6_K(
++        const void * __restrict__ vx_ptr, const void * __restrict__ vy_ptr, const int32_t * __restrict__ ids, float * __restrict__ dst,
++        const uint32_t ncols_x, const uint32_t nrows_x, const uint3 nchannels_y, const uint32_t stride_row_x,
++        const uint3 channel_ratio, const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
++        const uint3 sample_ratio, const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst,
++        const uint32_t stride_col_y, const uint32_t stride_col_dst) {
++    extern __shared__ int mmvq_wide_smem[];
++    const int nsb  = ncols_x / QK_K;
++    const int nblk = ncols_x / QK8_1;
++    // NC activation columns, each: K bytes int8 | nblk floats d8 | nblk ints sum
++    int   * ysi0  = mmvq_wide_smem;
++    float * yd0   = (float *) (ysi0 + nblk*8 + (nblk >> 1));
++    int   * ysum0 = (int *) (yd0 + nblk);
++    const int cstride = nblk*10 + (nblk >> 1);
++
++    const uint32_t channel_dst = blockIdx.y;
++    const uint32_t sample_dst  = blockIdx.z;
++    const uint32_t channel_x   = ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
++    const uint32_t channel_y   = ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
++    const uint32_t sample_x    = fastdiv(sample_dst, sample_ratio);
++    const uint32_t sample_y    = sample_dst;
++
++#pragma unroll
++    for (int c = 0; c < NC; ++c) {
++        mmvq_wide_stage_y((const block_q8_1 *) vy_ptr + sample_y*stride_sample_y + channel_y*stride_channel_y + (size_t) c*stride_col_y, nblk,
++            ysi0 + c*cstride, yd0 + c*cstride, ysum0 + c*cstride, false);
++    }
++    __syncthreads();
++
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    const int row0 = (blockIdx.x*4 + warp) * R;
++    const int unit = lane >> 3, l8 = lane & 7, h = unit & 1;
++
++    float acc[R][NC];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int c = 0; c < NC; ++c) { acc[r][c] = 0.0f; }
++    }
++
++    const block_q6_K * wx = (const block_q6_K *) vx_ptr + sample_x*stride_sample_x + channel_x*stride_channel_x;
++
++    for (int sb0 = 0; sb0 < nsb; sb0 += 2) {
++        const int sb = sb0 + (unit >> 1);
++        if (sb >= nsb) {
++            break;
++        }
++        uint32_t A[R], B[R], H[R], S[R]; float dd[R];
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            const int row = row0 + r;
++            if (row < (int) nrows_x) {
++                const uint8_t * base = (const uint8_t *) (wx + (size_t) row*stride_row_x + sb);
++                const uint16_t * q16;
++                q16 = (const uint16_t *) (base + 64*h + 4*l8);       A[r] = (uint32_t) q16[0] | ((uint32_t) q16[1] << 16);
++                q16 = (const uint16_t *) (base + 64*h + 32 + 4*l8);  B[r] = (uint32_t) q16[0] | ((uint32_t) q16[1] << 16);
++                q16 = (const uint16_t *) (base + 128 + 32*h + 4*l8); H[r] = (uint32_t) q16[0] | ((uint32_t) q16[1] << 16);
++                const int8_t * s = (const int8_t *) (base + 192 + 8*h + (l8 >> 2));
++                S[r]  = (uint32_t) (uint8_t) s[0] | ((uint32_t) (uint8_t) s[2] << 8) | ((uint32_t) (uint8_t) s[4] << 16) | ((uint32_t) (uint8_t) s[6] << 24);
++                dd[r] = __half2float(*(const half *) (base + 208));
++            } else {
++                A[r] = B[r] = H[r] = S[r] = 0; dd[r] = 0.0f;
++            }
++        }
++        uint32_t q[R][4];
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            q[r][0] = ( A[r]       & 0x0F0F0F0F) | (( H[r]       & 0x03030303) << 4);
++            q[r][1] = ( B[r]       & 0x0F0F0F0F) | (((H[r] >> 2) & 0x03030303) << 4);
++            q[r][2] = ((A[r] >> 4) & 0x0F0F0F0F) | (((H[r] >> 4) & 0x03030303) << 4);
++            q[r][3] = ((B[r] >> 4) & 0x0F0F0F0F) | (((H[r] >> 6) & 0x03030303) << 4);
++        }
++#pragma unroll
++        for (int c = 0; c < NC; ++c) {
++            int u[4], sy[4]; float d8[4];
++#pragma unroll
++            for (int k = 0; k < 4; ++k) {
++                u[k]  = ysi0[c*cstride + (sb*8 + 4*h + k)*8 + ((sb*8 + 4*h + k) >> 1) + l8];
++                d8[k] = yd0[c*cstride + sb*8 + 4*h + k];
++                sy[k] = ggml_cuda_dp4a(0x01010101, u[k], 0);
++            }
++#pragma unroll
++            for (int r = 0; r < R; ++r) {
++                float sd = 0.0f;
++#pragma unroll
++                for (int k = 0; k < 4; ++k) {
++                    const int dot = ggml_cuda_dp4a(q[r][k], u[k], 0) - 32*sy[k];
++                    sd += d8[k] * (float) (dot * (int) (int8_t) (S[r] >> (8*k)));
++                }
++                acc[r][c] += dd[r] * sd;
++            }
++        }
++    }
++
++    dst += sample_dst*stride_sample_dst + channel_dst*stride_channel_dst;
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++#pragma unroll
++        for (int c = 0; c < NC; ++c) {
++            const float v = warp_reduce_sum<32>(acc[r][c]);
++            if (lane == 0 && row0 + r < (int) nrows_x) {
++                dst[(size_t) c*stride_col_dst + row0 + r] = v;
++            }
++        }
++    }
++}
++
++template <ggml_type type, int NC>
++static void mmvq_wide_launch_nc(
++        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
++        const int ncols_x, const int nrows_x, const uint3 nchannels_y_fd, const int stride_row_x,
++        const uint3 channel_ratio_fd, const int stride_channel_x, const int stride_channel_y, const int stride_channel_dst,
++        const uint3 sample_ratio_fd, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
++        const int stride_col_y, const int stride_col_dst, const int nchannels_dst, const int nsamples_dst, const bool has_gate, cudaStream_t stream) {
++    constexpr int R = type == GGML_TYPE_Q4_K ? (NC <= 2 ? 4 : 2) : (NC <= 2 ? 2 : 1);
++    const int nsb_h = ncols_x / QK_K;
++    const int rpw_h = (type == GGML_TYPE_Q4_K && (nsb_h == 1 || nsb_h == 2 || nsb_h == 4)) ? 8 / nsb_h : 1;
++    const size_t smem = (size_t) NC * ((size_t) ncols_x + (size_t) (ncols_x/QK8_1) * (2 + 0) * sizeof(int) + (size_t) (ncols_x/QK8_1/2) * sizeof(int));
++    const dim3 grid((nrows_x + 4*R*rpw_h - 1) / (4*R*rpw_h), nchannels_dst, nsamples_dst);
++    if constexpr (type == GGML_TYPE_Q4_K) {
++        if (has_gate) {
++            if constexpr (NC == 1) {
++                mmvq_wide_q4_K<R, true, 1><<<grid, 128, smem, stream>>>(vx, vy, ids, fusion.gate, fusion.glu_op, fusion.glu_limit, dst,
++                    ncols_x, nrows_x, nchannels_y_fd, stride_row_x, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
++                    sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst, stride_col_y, stride_col_dst);
++            }
++        } else {
++            mmvq_wide_q4_K<R, false, NC><<<grid, 128, smem, stream>>>(vx, vy, ids, nullptr, GGML_GLU_OP_SWIGLU, 0.0f, dst,
++                ncols_x, nrows_x, nchannels_y_fd, stride_row_x, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
++                sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst, stride_col_y, stride_col_dst);
++        }
++    } else {
++        mmvq_wide_q6_K<R, NC><<<grid, 128, smem, stream>>>(vx, vy, ids, dst,
++            ncols_x, nrows_x, nchannels_y_fd, stride_row_x, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
++            sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst, stride_col_y, stride_col_dst);
++    }
++}
++
++// Returns true if the wide path handled the launch. ncols_dst > 1 (dense only, no expert ids): the weights are read once for all columns.
++template <ggml_type type>
++static bool mmvq_wide_maxwell_try_launch(
++        const int cc, const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
++        const int ncols_x, const int nrows_x, const int ncols_dst, const uint3 nchannels_y_fd, const int stride_row_x, const int stride_col_y, const int stride_col_dst,
++        const uint3 channel_ratio_fd, const int stride_channel_x, const int stride_channel_y, const int stride_channel_dst,
++        const uint3 sample_ratio_fd, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
++        const int nchannels_dst, const int nsamples_dst, cudaStream_t stream) {
++    if constexpr (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q6_K) {
++        return false;
++    } else {
++        const int mode = ggml_cuda_mmvq_wide_mode();
++        if (mode <= 0 || cc >= GGML_CUDA_CC_DP4A || ggml_cuda_mmvq_wide_bypass) {
++            return false;
++        }
++        if (fusion.x_bias || fusion.gate_bias || fusion.x_scale || fusion.gate_scale || fusion.shared_up || fusion.shared_gate) {
++            return false;
++        }
++        const bool has_gate = fusion.gate != nullptr;
++        if (has_gate && (type != GGML_TYPE_Q4_K || ncols_dst != 1)) {
++            return false;
++        }
++        if (ncols_dst > 1 && (ids || ggml_cuda_mmvq_wide_multi_mode() == 0)) {
++            return false;
++        }
++        // the dense path pays off on sm_50 (M10) only; on sm_52 the generic two-row kernel is as fast
++        if (!ids) {
++            if (type == GGML_TYPE_Q4_K && cc != 500) {
++                return false;
++            }
++            // dense Q6_K: sm_50 only; the 248k-row output projection stays on the generic kernel unless mode >= 2
++            if (type == GGML_TYPE_Q6_K && (cc != 500 || (mode < 2 && nrows_x > 65536))) {
++                return false;
++            }
++        }
++        const size_t smem = (size_t) ncols_dst * ((size_t) ncols_x + (size_t) (ncols_x/QK8_1) * 2 * sizeof(int) + (size_t) (ncols_x/QK8_1/2) * sizeof(int));
++        if (ncols_x % QK_K != 0 || smem > 32*1024 || nrows_x <= 0 || ncols_dst < 1 || ncols_dst > 8) {
++            return false;
++        }
++        static const bool debug = getenv("GGML_CUDA_MMVQ_WIDE_DEBUG") != nullptr;
++        if (debug) {
++            fprintf(stderr, "mmvq_wide: type=%d ids=%d gate=%d nrows=%d ncols=%d ncols_dst=%d nch_dst=%d nsamp=%d\n",
++                (int) type, ids != nullptr, has_gate, nrows_x, ncols_x, ncols_dst, nchannels_dst, nsamples_dst);
++        }
++#define MMVQ_WIDE_CASE(N) case N: mmvq_wide_launch_nc<type, N>(vx, vy, ids, fusion, dst, ncols_x, nrows_x, nchannels_y_fd, stride_row_x, \
++            channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd, stride_sample_x, stride_sample_y, stride_sample_dst, \
++            stride_col_y, stride_col_dst, nchannels_dst, nsamples_dst, has_gate, stream); break;
++        switch (ncols_dst) {
++            MMVQ_WIDE_CASE(1) MMVQ_WIDE_CASE(2) MMVQ_WIDE_CASE(3) MMVQ_WIDE_CASE(4)
++            MMVQ_WIDE_CASE(5) MMVQ_WIDE_CASE(6) MMVQ_WIDE_CASE(7) MMVQ_WIDE_CASE(8)
++            default: return false;
++        }
++#undef MMVQ_WIDE_CASE
++        return true;
++    }
++}
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 5df185dd6..e9eb0d37b 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1158,6 +1158,8 @@ static __global__ void mul_mat_vec_q_moe(
+     }
+ }
+ 
++#include "mmvq-wide-maxwell.cuh"   // [maxwell-opt] opt-in wide-load Q4_K/Q6_K kernels for cc < 6.1
++
+ template<ggml_type type>
+ static std::pair<dim3, dim3> calc_launch_params(
+         const int ncols_dst, const int nrows_x, const int nchannels_dst, const int nsamples_or_ntokens,
+@@ -1343,11 +1345,49 @@ static void mul_mat_vec_q_switch_ncols_dst(
+         return;
+     }
+ 
++    // [maxwell-opt] dense multi-column wide kernel (weights read once for 2..8 columns)
++    if (ncols_dst > 1 && !has_ids && table_id == MMVQ_PARAMETERS_MAXWELL &&
++        mmvq_wide_maxwell_try_launch<type>(cc, vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
++            channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd,
++            stride_sample_x, stride_sample_y, stride_sample_dst, nchannels_dst, nsamples_dst, stream)) {
++        return;
++    }
++
+     switch (ncols_dst) {
+         case 1: {
+             // static, else MSVC lambda capture breaks the constexpr uses below
+             static constexpr int c_ncols_dst = 1;
+ 
++            // [maxwell-opt] wide-load kernel (opt-in, GGML_CUDA_MMVQ_WIDE) for Q4_K/Q6_K on cc < 6.1
++            if (table_id == MMVQ_PARAMETERS_MAXWELL &&
++                mmvq_wide_maxwell_try_launch<type>(cc, vx, vy, ids, fusion, dst, ncols_x, nrows_x, 1, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
++                    channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd,
++                    stride_sample_x, stride_sample_y, stride_sample_dst, nchannels_dst, nsamples_dst, stream)) {
++                if (ggml_cuda_mmvq_wide_cmp() && !ggml_cuda_mmvq_wide_bypass) {
++                    // debug: run the generic kernel into a scratch buffer and compare
++                    const size_t span = (size_t) (nsamples_dst - 1)*stride_sample_dst + (size_t) (nchannels_dst - 1)*stride_channel_dst + nrows_x;
++                    float * scratch = nullptr;
++                    CUDA_CHECK(cudaMalloc(&scratch, span*sizeof(float)));
++                    ggml_cuda_mmvq_wide_bypass = true;
++                    mul_mat_vec_q_switch_ncols_dst<type>(vx, vy, ids, fusion, scratch, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
++                        nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
++                        nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
++                    ggml_cuda_mmvq_wide_bypass = false;
++                    std::vector<float> a(span), b(span);
++                    CUDA_CHECK(cudaStreamSynchronize(stream));
++                    CUDA_CHECK(cudaMemcpy(a.data(), dst, span*sizeof(float), cudaMemcpyDeviceToHost));
++                    CUDA_CHECK(cudaMemcpy(b.data(), scratch, span*sizeof(float), cudaMemcpyDeviceToHost));
++                    double md = 0, mr = 0; size_t imax = 0;
++                    for (size_t i = 0; i < span; ++i) { const double d = fabs((double) a[i] - b[i]); if (d > md) { md = d; imax = i; } mr = fmax(mr, fabs((double) b[i])); }
++                    if (md > 1e-5*mr) {
++                        fprintf(stderr, "mmvq_wide CMP MISMATCH type=%d ids=%d nrows=%d ncols=%d nch=%d: max|diff|=%.3e max|ref|=%.3e at %zu (wide %.6g generic %.6g)\n",
++                            (int) type, ids != nullptr, (int) nrows_x, (int) ncols_x, (int) nchannels_dst, md, mr, imax, a[imax], b[imax]);
++                    }
++                    CUDA_CHECK(cudaFree(scratch));
++                }
++                return;
++            }
++
+             // Tag types keep the flags compile-time, so __launch_bounds__ matches what is launched.
+             const auto launch = [&](auto small_k_tag, auto halve_iters_tag) {
+                 constexpr bool c_small_k = decltype(small_k_tag)::value;

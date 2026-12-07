@@ -416,7 +416,7 @@ index 000000000..568fef9d7
 +    }
 +}
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 6a1fbd52f..e32725506 100644
+index 26d78b794..c3071050e 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -4,6 +4,7 @@
@@ -427,17 +427,17 @@ index 6a1fbd52f..e32725506 100644
  
  #include <cstdint>
  #include <type_traits>
-@@ -1667,6 +1668,18 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -1688,6 +1689,18 @@ void ggml_cuda_mul_mat_vec_q(
  
      const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
      ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
 +
 +    // [bonsai-opt] PTQ1_0 one column, plain 2D, Turing/Ampere: planar-transposed activations and a dedicated kernel
 +    if (src0->type == GGML_TYPE_PTQ1_0 && !ids && ne11 == 1 && ne12 == 1 && ne13 == 1 && ne02 == 1 && ne03 == 1 &&
-+        ne2 == 1 && ne3 == 1 && src1->nb[1] == (size_t) ne10*ts_src1) {
++        ne2 == 1 && ne3 == 1 && src1->type == GGML_TYPE_F32 && src1->nb[1] == (size_t) ne10*ts_src1) {
 +        const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
 +        if (ggml_cuda_ptq1_0_pt_applicable(cc, ne00, ne01, fusion_local, ggml_cuda_info().devices[ggml_cuda_get_device()].smpb)) {
-+            ggml_cuda_ptq1_0_pt_quantize(src1_d, src1_q8_1.get(), ne10, ne10_padded, stream);
++            ggml_cuda_ptq1_0_pt_quantize((const float *) src1->data, src1_q8_1.get(), ne10, ne10_padded, stream);
 +            ggml_cuda_ptq1_0_pt_mul_mat_vec(cc, src0->data, src1_q8_1.get(), fusion_local, dst_d, ne00, ne01,
 +                                            src0->nb[1] / ts_src0, stream);
 +            return;

@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cuda/getrows.cu b/ggml/src/ggml-cuda/getrows.cu
-index ae943b1..580279d 100644
+index c46f19474..900fa7e7c 100644
 --- a/ggml/src/ggml-cuda/getrows.cu
 +++ b/ggml/src/ggml-cuda/getrows.cu
 @@ -103,6 +103,41 @@ static __global__ void k_get_rows_float(

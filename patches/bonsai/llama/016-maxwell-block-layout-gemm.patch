@@ -1,14 +1,14 @@
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d65bb437b..09937d449 100644
+index 4269c02e6..671fe5b54 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2665,6 +2665,11 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
-         return;
+@@ -2356,6 +2356,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return false;
      }
  
 +    // [maxwell-opt] PQ2_0 / PTQ1_0 in the original block layout on cc < 6.1: fused prefill GEMM (decode uses the generic MMVQ path)
 +    if (ne12 == 1 && ne13 == 1 && ne11 >= 2 && ne11 <= 128 && ggml_cuda_mwp_type(src0->type) && ggml_cuda_mwp_mul_mat_gemm_blk(ctx, src0, src1, dst)) {
-+        return;
++        return false;
 +    }
 +
      const int cc        = ggml_cuda_info().devices[ctx.device].cc;

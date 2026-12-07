@@ -1,16 +1,16 @@
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 634988486..d65bb437b 100644
+index f6e5c4dcd..4269c02e6 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2658,6 +2658,9 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -2349,6 +2349,9 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
          if (ne12 == 1 && ne13 == 1 && ggml_cuda_mwp_mul_mat_vec(ctx, src0, src1, dst, nullptr)) {
-             return;
+             return false;
          }
 +        if (ne12 == 1 && ne13 == 1 && ne11 >= 2 && ne11 <= 128 && ggml_cuda_mwp_mul_mat_gemm(ctx, src0, src1, dst)) {
-+            return;
++            return false;
 +        }
          ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
-         return;
+         return false;
      }
 diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
 index 45c92af2a..6a66f5b6a 100644

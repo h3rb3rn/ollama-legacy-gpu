@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 0007fa18f..124201df7 100644
+index a223d69f5..f0ebd4139 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
 @@ -260,7 +260,13 @@ extern "C" {
@@ -495,7 +495,7 @@ index ca36d1369..701cbc8c3 100644
  GGML_API size_t quantize_q4_1(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
  GGML_API size_t quantize_q5_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index c616fa39b..33501dddd 100644
+index dff1f3197..5b2ac597d 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
 @@ -691,6 +691,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
@@ -544,7 +544,7 @@ index c616fa39b..33501dddd 100644
      [GGML_TYPE_Q4_0] = {
          .type_name                = "q4_0",
          .blck_size                = QK4_0,
-@@ -1450,6 +1482,9 @@ enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype) {
+@@ -1466,6 +1498,9 @@ enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype) {
          case GGML_FTYPE_MOSTLY_Q4_1:          wtype = GGML_TYPE_Q4_1;  break;
          case GGML_FTYPE_MOSTLY_Q1_0:          wtype = GGML_TYPE_Q1_0;  break;
          case GGML_FTYPE_MOSTLY_Q2_0:          wtype = GGML_TYPE_Q2_0;  break;
@@ -554,7 +554,7 @@ index c616fa39b..33501dddd 100644
          case GGML_FTYPE_MOSTLY_Q5_0:          wtype = GGML_TYPE_Q5_0;  break;
          case GGML_FTYPE_MOSTLY_Q5_1:          wtype = GGML_TYPE_Q5_1;  break;
          case GGML_FTYPE_MOSTLY_Q8_0:          wtype = GGML_TYPE_Q8_0;  break;
-@@ -8162,7 +8197,11 @@ size_t ggml_quantize_chunk(
+@@ -8345,7 +8380,11 @@ size_t ggml_quantize_chunk(
  
      switch (type) {
          case GGML_TYPE_Q1_0:    result = quantize_q1_0   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
@@ -567,10 +567,10 @@ index c616fa39b..33501dddd 100644
          case GGML_TYPE_Q4_1:    result = quantize_q4_1   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
          case GGML_TYPE_Q5_0:    result = quantize_q5_0   (src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
 diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
-index 1a57b608e..3de43570a 100644
+index 61e93553b..297bc1c2a 100644
 --- a/ggml/src/gguf.cpp
 +++ b/ggml/src/gguf.cpp
-@@ -777,11 +777,19 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+@@ -786,11 +786,19 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
      // compute the total size of the data section, taking into account the alignment
      {
          ctx->size = 0;
@@ -590,7 +590,7 @@ index 1a57b608e..3de43570a 100644
                  GGML_LOG_ERROR("%s: failed to read tensor data\n", __func__);
                  gguf_free(ctx);
                  return nullptr;
-@@ -803,6 +811,19 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+@@ -812,6 +820,19 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
                  return nullptr;
              }
              ctx->size += padded_size;
@@ -626,10 +626,10 @@ index 9cc17a82b..cb9bef622 100644
          LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
      };
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 808fb44d8..ad597f9c2 100644
+index c04de8278..c7374f1fe 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -41,6 +41,12 @@ const char * llama_ftype_name(llama_ftype ftype) {
+@@ -42,6 +42,12 @@ const char * llama_ftype_name(llama_ftype ftype) {
          case LLAMA_FTYPE_MOSTLY_Q1_0:      name = LLAMA_FTYPE_PREFIX "Q1_0"; break;
          case LLAMA_FTYPE_MOSTLY_Q2_0:      name = LLAMA_FTYPE_PREFIX "Q2_0"; break;
          case LLAMA_FTYPE_MOSTLY_F8_E4M3:   name = LLAMA_FTYPE_PREFIX "F8_E4M3"; break;
@@ -642,7 +642,7 @@ index 808fb44d8..ad597f9c2 100644
          case LLAMA_FTYPE_MOSTLY_Q4_0:      name = LLAMA_FTYPE_PREFIX "Q4_0"; break;
          case LLAMA_FTYPE_MOSTLY_Q4_1:      name = LLAMA_FTYPE_PREFIX "Q4_1"; break;
          case LLAMA_FTYPE_MOSTLY_Q5_0:      name = LLAMA_FTYPE_PREFIX "Q5_0"; break;
-@@ -867,6 +873,9 @@ llama_model_loader::llama_model_loader(
+@@ -877,6 +883,9 @@ llama_model_loader::llama_model_loader(
              case GGML_TYPE_Q1_0:    ftype = LLAMA_FTYPE_MOSTLY_Q1_0;    break;
              case GGML_TYPE_Q2_0:    ftype = LLAMA_FTYPE_MOSTLY_Q2_0;    break;
              case GGML_TYPE_F8_E4M3: ftype = LLAMA_FTYPE_MOSTLY_F8_E4M3; break;
@@ -653,10 +653,10 @@ index 808fb44d8..ad597f9c2 100644
                  {
                      LLAMA_LOG_WARN("%s: unknown type %s\n", __func__, ggml_type_name(type_max));
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index fd85c0f40..ddb03b1c3 100644
+index 2c93e16dc..6f6678f51 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
-@@ -453,7 +453,10 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
+@@ -469,7 +469,10 @@ static ggml_type fallback_type_for(const ggml_type target_type) {
          case GGML_TYPE_IQ3_XXS:
          case GGML_TYPE_IQ3_S:
          case GGML_TYPE_IQ4_XS: return GGML_TYPE_IQ4_NL;
@@ -667,7 +667,7 @@ index fd85c0f40..ddb03b1c3 100644
          case GGML_TYPE_Q2_K:
          case GGML_TYPE_Q3_K:
          case GGML_TYPE_TQ1_0:
-@@ -584,7 +587,7 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type
+@@ -618,7 +621,7 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type
              else if (ftype == LLAMA_FTYPE_MOSTLY_IQ3_XXS) {
                  new_type = GGML_TYPE_IQ3_S;
              }
@@ -676,7 +676,7 @@ index fd85c0f40..ddb03b1c3 100644
                  new_type = GGML_TYPE_Q4_K;
              }
          }
-@@ -3103,6 +3106,9 @@ ggml_type llama_ftype_get_default_type(const llama_ftype ftype) {
+@@ -3165,6 +3168,9 @@ ggml_type llama_ftype_get_default_type(const llama_ftype ftype) {
          case LLAMA_FTYPE_ALL_F32:     return GGML_TYPE_F32;
          case LLAMA_FTYPE_MOSTLY_Q1_0: return GGML_TYPE_Q1_0;
          case LLAMA_FTYPE_MOSTLY_Q2_0: return GGML_TYPE_Q2_0;
@@ -686,8 +686,8 @@ index fd85c0f40..ddb03b1c3 100644
  
          case LLAMA_FTYPE_MOSTLY_MXFP4_MOE: return GGML_TYPE_MXFP4;
  
-@@ -3360,6 +3366,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
-                 __func__, metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type));
+@@ -3427,6 +3433,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+                 metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type)));
          }
  
 +        // PQ2_0 and PTQ1_0 weights are only valid in the Hadamard-rotated basis

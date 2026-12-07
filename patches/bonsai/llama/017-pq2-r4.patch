@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index e32725506..196280145 100644
+index c3071050e..5df185dd6 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -7,6 +7,7 @@
@@ -10,7 +10,7 @@ index e32725506..196280145 100644
  #include <type_traits>
  
  // only enabled on DGX Spark, where it is a gain on every type below. On the higher-bandwidth parts the kernel
-@@ -485,6 +486,10 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
+@@ -502,6 +503,10 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
          if (type == GGML_TYPE_PTQ1_0 && ncols_dst == 1) {
              return 1;
          }
@@ -18,10 +18,10 @@ index e32725506..196280145 100644
 +        if (table_id == MMVQ_PARAMETERS_MAXWELL && type == GGML_TYPE_PQ2_0 && ncols_dst == 1 && halve_iters) {
 +            return 1;
 +        }
-         switch (ncols_dst) {
-             case 1:
-             case 2:
-@@ -662,6 +667,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
+         // Pascal cc 6.1/6.2 decode is bandwidth-bound on small SMs: 2 warps beat 4 for single-token.
+         if (table_id == MMVQ_PARAMETERS_PASCAL_DP4A && ncols_dst == 1) {
+             return 2;
+@@ -683,6 +688,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
                      return type == GGML_TYPE_IQ2_S || type == GGML_TYPE_IQ3_S ? 2 : 1;
                  }
                  if (table_id == MMVQ_PARAMETERS_MAXWELL) {
@@ -30,8 +30,8 @@ index e32725506..196280145 100644
 +                    }
                      return 2;   // [maxwell-opt] activation loads dominate on cc < 6.1: share them between two rows (bit-identical)
                  }
-                 return (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_RDNA1) && mmvq_two_rows_ncols1(type) ? 2 : 1;
-@@ -1275,6 +1283,14 @@ static void mul_mat_vec_q_switch_ncols_dst(
+                 return (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_PASCAL_DP4A || table_id == MMVQ_PARAMETERS_RDNA1) && mmvq_two_rows_ncols1(type) ? 2 : 1;
+@@ -1297,6 +1305,14 @@ static void mul_mat_vec_q_switch_ncols_dst(
  
      // Whether doubling nwarps pays off on the ncols_dst == 1 path, where K sets the K loop trip count.
      const auto should_halve_iters = [&] {
@@ -46,7 +46,7 @@ index e32725506..196280145 100644
          if (table_id != MMVQ_PARAMETERS_GB10) {
              return false;
          }
-@@ -1315,6 +1331,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1337,6 +1353,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  constexpr bool c_small_k = decltype(small_k_tag)::value;
                  // Types the table does not promote would compile a second, identical kernel.
                  constexpr bool c_promoted =

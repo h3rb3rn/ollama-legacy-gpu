@@ -1,0 +1,49 @@
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index 53f47a00a..6185b0316 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -4,6 +4,16 @@
+ #include "mmid.cuh"
+ 
+ #include <cstdint>
++#include <climits>
++#include <cstdlib>
++
++#ifndef MMQ_MOE_MAXWELL_MIN_NE11_DEFAULT
++#define MMQ_MOE_MAXWELL_MIN_NE11_DEFAULT 8
++#endif
++
++#ifndef GGML_CUDA_CC_MAXWELL
++#define GGML_CUDA_CC_MAXWELL 500 // [maxwell-opt] first Maxwell (GM107); not defined by common.cuh
++#endif
+ 
+ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
+     switch (args.type_x) {
+@@ -459,8 +469,25 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
+ 
+     if (ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_DP4A) {
+         // for MoE, mmq is faster even without native dp4a
+-        // TODO: check if cards older than pascal might benefit from this as well
+-        return cc >= GGML_CUDA_CC_PASCAL && n_experts > 0;
++        // [maxwell-opt] Maxwell (cc 5.0/5.2) emulates dp4a with vmad. MMQ with Q8_1 activations is not bit-identical
++        // to dequantization + cuBLAS F32, so it is opt-in there: GGML_CUDA_MMQ_MOE_MAXWELL=1. It only takes batches of
++        // at least GGML_CUDA_MMQ_MOE_MAXWELL_MIN_NE11 columns (default MMQ_MOE_MAXWELL_MIN_NE11_DEFAULT), so that decode
++        // and small drafts keep the exact path of the switch being off.
++        if (cc >= GGML_CUDA_CC_PASCAL) {
++            return n_experts > 0;
++        }
++        if (cc >= GGML_CUDA_CC_MAXWELL && n_experts > 0) {
++            static const int min_ne11 = []() {
++                const char * on = getenv("GGML_CUDA_MMQ_MOE_MAXWELL");
++                if (on == nullptr || atoi(on) == 0) {
++                    return INT_MAX;
++                }
++                const char * m = getenv("GGML_CUDA_MMQ_MOE_MAXWELL_MIN_NE11");
++                return m != nullptr ? atoi(m) : MMQ_MOE_MAXWELL_MIN_NE11_DEFAULT;
++            }();
++            return ne11 >= min_ne11;
++        }
++        return false;
+     }
+ 
+ #ifdef GGML_CUDA_FORCE_MMQ
