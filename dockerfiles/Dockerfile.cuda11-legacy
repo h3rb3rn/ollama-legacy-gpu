@@ -63,6 +63,7 @@ COPY scripts/patch-llama-input-gpu.py    /tmp/patch-llama-input-gpu.py
 COPY scripts/patch-ollama-fa.py           /tmp/patch-ollama-fa.py
 COPY scripts/patch-ollama-dynamic-pool.py /tmp/patch-ollama-dynamic-pool.py
 COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
+COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
 COPY scripts/prepare-bonsai.py            /tmp/prepare-bonsai.py
 COPY patches/bonsai                     /tmp/bonsai-patches
 
@@ -169,6 +170,7 @@ RUN python3 /tmp/patch-ollama-dynamic-pool.py /src
 #    Reduces prefill compute buffer (batch × ctx × heads × 4 bytes) so Tesla
 #    GPUs can participate in multi-GPU inference without OOM.
 RUN python3 /tmp/patch-ollama-batch.py /src
+RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 
 RUN if [ "${BONSAI}" = ON ]; then \
       cp BONSAI_SOURCE.json /runtime/BONSAI_SOURCE.json \

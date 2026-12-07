@@ -58,6 +58,7 @@ COPY scripts/patch-llama-input-gpu.py    /tmp/patch-llama-input-gpu.py
 COPY scripts/patch-ollama-fa.py           /tmp/patch-ollama-fa.py
 COPY scripts/patch-ollama-dynamic-pool.py /tmp/patch-ollama-dynamic-pool.py
 COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
+COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
 COPY scripts/patch-ollama-discovery.py    /tmp/patch-ollama-discovery.py
 COPY scripts/patch-ollama-mtp-default.py  /tmp/patch-ollama-mtp-default.py
 COPY scripts/prepare-bonsai.py           /tmp/prepare-bonsai.py
@@ -182,6 +183,7 @@ RUN python3 /tmp/patch-ollama-dynamic-pool.py /src
 #    Reduces prefill compute buffer (batch × ctx × heads × 4 bytes) so Tesla
 #    GPUs can participate in multi-GPU inference without OOM.
 RUN python3 /tmp/patch-ollama-batch.py /src
+RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 # 4. Discovery: resolve CC by CUDA index and skip devices whose CC cannot be verified
 #    against the compiled architectures (no more blind load -> "no kernel image").
 RUN python3 /tmp/patch-ollama-discovery.py /src
