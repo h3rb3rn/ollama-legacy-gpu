@@ -23,6 +23,7 @@ base (fixes, documentation) move on after the tag, so the tag stays at the state
 | `v0.35.1` | `26ef996` | Ollama v0.35.1, llama.cpp b11232 | last commit based on 0.35.1 (`BONSAI=OFF`); the images `pipefix-20261005` and `kolibri-20261006` were built from this line |
 | `v0.40.0` | `738c694` | Ollama v0.40.0, llama.cpp b11351 | the GitHub Actions candidates of run 37688616665 carry this revision |
 | `v0.40.1` | `b22a75e` | Ollama v0.40.1, llama.cpp b11351 | run 37744806101 (`cuda12-maxwell-0.40.1`); validated on the four N04-RTX instances and N11-M10, observed on N02-M60 |
+| `v0.40.21` | `3eeb446` | Ollama v0.40.21, llama.cpp b12973 | run 47865655412 (`BONSAI=ON`, layers 001-023); classes renamed to Kepler/Maxwell/Ampere; version tags set by retag run 47901490829 |
 | `v0.40.19` | `b465da5` | Ollama v0.40.19, llama.cpp b12734 | run 47023499425 (`BONSAI=ON`, layers 001-021); version tags set by retag run 47114537633; validated against stock 0.40.19 on M10, M60 and RTX 2060 and rolled out to N11, N04, N02, N06 |
 
 Not tagged: the bases v0.31.x and v0.32.0–v0.32.14, for which images exist in the registry but the history has no commit that identifies
@@ -41,6 +42,17 @@ that release, not the base that was validated on the hosts: run 37744806101 (rev
 the digest deployed on N04-RTX is the v0.40.0 build of run 37688616665, which predates the version tags and is reachable only through its candidate tag
 `candidate-37688616665-1-cuda12-maxwell-native`. The v0.40.1 build was validated on the four N04-RTX instances on 2026-10-08, is tagged `v0.40.1` (revision `b22a75e`) and runs on all three hosts. All hosts now run the GitHub-built digest of run 37744806101 (v0.40.1). The local images used earlier
 (`ollama-gaps:pipefix-20261005`, `ollama-gaps:kolibri-20261006`, `ollama-gaps:v040-20261007`) were built from the commits named above and remain on the hosts only for rollback.
+
+## Release v0.40.21 (2026-12-07)
+
+Built by run 47865655412 from revision `3eeb446` (tag `v0.40.21`, branch `release/0.40.21`, `BONSAI=ON`, layers 001-023, llama.cpp b12973); version tags set by the retag-only dispatch (run 47901490829) without moving the `*-latest` tags:
+
+| Image tag | Digest |
+| --- | --- |
+| `cuda12-maxwell-0.40.21`, `bonsai-cuda12-maxwell-v0.40.21`, `candidate-47865655412-1-cuda12-maxwell-native` | `sha256:e921173b14dca3aa8fa1bcd12a80d2ea811b9861bea0919584f0fa7ea30422e4` |
+| `cuda13-ampere-0.40.21`, `bonsai-cuda13-ampere-v0.40.21`, `cuda13-rtx-0.40.21` (alias), `bonsai-cuda13-rtx-v0.40.21` (alias), `candidate-47865655412-1-cuda13-ampere-native` | `sha256:0f1bac4a2b52030ac43b4f129c0b3c91ba8f7e10f2b2c4d945f68fcff63af139` |
+
+Smoke test of both digests on N04 (`qwen3.5:9b`, 1008-token prompt): Maxwell image on Tesla M60 169 tok/s prefill / 21.4 decode, on RTX 2060 598 / 37.4; Ampere image on RTX 2060 641 / 37.0. The entrypoint log shows `OLLAMA_NUM_PARALLEL not set: using the GPU count (1)`.
 
 ## Release v0.40.19 (2026-12-03)
 
