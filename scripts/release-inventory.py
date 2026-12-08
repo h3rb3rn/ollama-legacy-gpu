@@ -5,8 +5,8 @@ import os
 from pathlib import PurePosixPath
 import re
 
-FAMILIES = {'k80': 'cuda11-legacy', 'm10': 'cuda12-maxwell',
-            'm60': 'cuda12-maxwell', 'rtx': 'cuda13-rtx'}
+FAMILIES = {'k80': 'cuda11-kepler', 'm10': 'cuda12-maxwell',
+            'm60': 'cuda12-maxwell', 'rtx': 'cuda13-ampere'}
 
 
 def validate(rows):

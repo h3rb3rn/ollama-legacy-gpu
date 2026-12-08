@@ -1,0 +1,386 @@
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index 08b0d07e9..05686bf24 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1167,6 +1167,49 @@ struct ggml_cuda_type_traits<GGML_TYPE_Q2_0> {
+     static constexpr int bs = sizeof(block_q2_0);
+ };
+ 
++// [bonsai] PQ2_0 / PTQ1_0 type traits
++template<>
++struct ggml_cuda_type_traits<GGML_TYPE_PQ2_0> {
++    static constexpr int qk = QK_PQ2_0;
++    static constexpr int qr = QR_PQ2_0;
++    static constexpr int qi = QI_PQ2_0;
++    static constexpr int bs = sizeof(block_pq2_0);
++};
++
++// PTQ1_0 packs trits base-3, five per byte, so element order is not positional. It follows the
++// CPU codec exactly: a 16-byte chunk of qs, then an 8-byte chunk, then qh at four trits per
++// byte. Trits come out by the base-3 remainder recurrence t = (v*3)>>8 with v = (v*3)&0xFF.
++static __device__ __forceinline__ int ptq1_0_trit(const block_ptq1_0 * x, const int e) {
++    uint8_t b;
++    int n;
++    if (e < 80) {                       // qs[0..15], chunk of 16
++        b = x->qs[e & 15];              n = e >> 4;
++    } else if (e < 120) {               // qs[16..23], chunk of 8
++        const int t = e - 80;
++        b = x->qs[16 + (t & 7)];        n = t >> 3;
++    } else {                            // qh[0..1], four trits per byte
++        const int t = e - 120;
++        b = x->qh[t & 1];               n = t >> 1;
++    }
++
++    uint32_t v = b;
++#pragma unroll
++    for (int i = 0; i < 4; ++i) {
++        if (i < n) {
++            v = (v * 3) & 0xFF;
++        }
++    }
++    return (int) ((v * 3) >> 8) - 1;
++}
++
++template<>
++struct ggml_cuda_type_traits<GGML_TYPE_PTQ1_0> {
++    static constexpr int qk = QK_PTQ1_0;
++    static constexpr int qr = QR_PTQ1_0;
++    static constexpr int qi = QI_PTQ1_0;
++    static constexpr int bs = sizeof(block_ptq1_0);
++};
++
+ template<>
+ struct ggml_cuda_type_traits<GGML_TYPE_Q4_0> {
+     static constexpr int qk = QK4_0;
+diff --git a/ggml/src/ggml-cuda/convert.cu b/ggml/src/ggml-cuda/convert.cu
+index 4d8bb792d..dc137a3ce 100644
+--- a/ggml/src/ggml-cuda/convert.cu
++++ b/ggml/src/ggml-cuda/convert.cu
+@@ -1,3 +1,4 @@
++// [bonsai] PQ2_0/PTQ1_0 dequant cases
+ #include "convert.cuh"
+ #include "dequantize.cuh"
+ 
+@@ -529,6 +530,10 @@ to_bf16_cuda_t ggml_get_to_bf16_cuda(ggml_type type) {
+             return dequantize_block_cont_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cont_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cont_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cont_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_row_q4_0_cuda;
+         case GGML_TYPE_Q4_1:
+@@ -588,6 +593,10 @@ to_fp16_cuda_t ggml_get_to_fp16_cuda(ggml_type type) {
+             return dequantize_block_cont_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cont_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cont_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cont_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_row_q4_0_cuda;
+         case GGML_TYPE_Q4_1:
+@@ -650,6 +659,10 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type) {
+             return dequantize_block_cont_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cont_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cont_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cont_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_row_q4_0_cuda;
+         case GGML_TYPE_Q4_1:
+@@ -718,6 +731,10 @@ to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_block_cuda<QK4_0, QR4_0, dequantize_q4_0>;
+         case GGML_TYPE_Q4_1:
+@@ -745,6 +762,10 @@ to_bf16_nc_cuda_t ggml_get_to_bf16_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_block_cuda<QK4_0, QR4_0, dequantize_q4_0>;
+         case GGML_TYPE_Q4_1:
+@@ -772,6 +793,10 @@ to_fp32_nc_cuda_t ggml_get_to_fp32_nc_cuda(ggml_type type) {
+             return dequantize_block_cuda<QK1_0, QR1_0, dequantize_q1_0>;
+         case GGML_TYPE_Q2_0:
+             return dequantize_block_cuda<QK2_0, QR2_0, dequantize_q2_0>;
++        case GGML_TYPE_PQ2_0:
++            return dequantize_block_cuda<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>;
++        case GGML_TYPE_PTQ1_0:
++            return dequantize_block_cuda<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>;
+         case GGML_TYPE_Q4_0:
+             return dequantize_block_cuda<QK4_0, QR4_0, dequantize_q4_0>;
+         case GGML_TYPE_Q4_1:
+diff --git a/ggml/src/ggml-cuda/dequantize.cuh b/ggml/src/ggml-cuda/dequantize.cuh
+index 651524be7..e924ff875 100644
+--- a/ggml/src/ggml-cuda/dequantize.cuh
++++ b/ggml/src/ggml-cuda/dequantize.cuh
+@@ -43,6 +43,35 @@ static __device__ __forceinline__ void dequantize_q2_0(const void * vx, const in
+     v.y = (c1 - 1) * d;
+ }
+ 
++// [bonsai] PQ2_0 / PTQ1_0 element dequantizers
++static __device__ __forceinline__ void dequantize_ptq1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
++    const block_ptq1_0 * x = (const block_ptq1_0 *) vx;
++
++    const float d = x[ib].d;
++
++    v.x = ptq1_0_trit(&x[ib], iqs + 0) * d;
++    v.y = ptq1_0_trit(&x[ib], iqs + 1) * d;
++}
++
++static __device__ __forceinline__ void dequantize_pq2_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
++    const block_pq2_0 * x = (const block_pq2_0 *) vx;
++
++    const float d = x[ib].d;
++
++    // Same 2-bit codec as Q2_0 (per-element indexing is block-size independent).
++    const int byte_index_0 = iqs / 4;
++    const int bit_offset_0 = (iqs % 4) * 2;
++
++    const int byte_index_1 = (iqs + 1) / 4;
++    const int bit_offset_1 = ((iqs + 1) % 4) * 2;
++
++    const int c0 = (x[ib].qs[byte_index_0] >> bit_offset_0) & 0x3;
++    const int c1 = (x[ib].qs[byte_index_1] >> bit_offset_1) & 0x3;
++
++    v.x = (c0 - 1) * d;
++    v.y = (c1 - 1) * d;
++}
++
+ static __device__ __forceinline__ void dequantize_q4_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
+     const block_q4_0 * x = (const block_q4_0 *) vx;
+ 
+diff --git a/ggml/src/ggml-cuda/getrows.cu b/ggml/src/ggml-cuda/getrows.cu
+index fd6adacbe..04a1701a1 100644
+--- a/ggml/src/ggml-cuda/getrows.cu
++++ b/ggml/src/ggml-cuda/getrows.cu
+@@ -1,3 +1,4 @@
++// [bonsai] PQ2_0/PTQ1_0 get_rows
+ #include "getrows.cuh"
+ #include "dequantize.cuh"
+ #include "convert.cuh"
+@@ -328,6 +329,14 @@ static void ggml_cuda_get_rows_switch_src0_type(
+             get_rows_cuda_q<QK2_0, QR2_0, dequantize_q2_0>(src0_d, src1_d, dst_d,
+                 ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+             break;
++        case GGML_TYPE_PQ2_0:
++            get_rows_cuda_q<QK_PQ2_0, QR_PQ2_0, dequantize_pq2_0>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
++        case GGML_TYPE_PTQ1_0:
++            get_rows_cuda_q<QK_PTQ1_0, QR_PTQ1_0, dequantize_ptq1_0>(src0_d, src1_d, dst_d,
++                ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
++            break;
+         case GGML_TYPE_Q4_0:
+             get_rows_cuda_q<QK4_0, QR4_0, dequantize_q4_0>(src0_d, src1_d, dst_d,
+                 ne00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fbac41fdb..5d6b2f356 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1,3 +1,4 @@
++// [bonsai] PQ2_0/PTQ1_0 supports_op
+ #include "ggml-cuda.h"
+ #include "ggml-impl.h"
+ #include "ggml-backend-impl.h"
+@@ -4266,6 +4267,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                     case GGML_TYPE_F16:
+                     case GGML_TYPE_Q1_0:
+                     case GGML_TYPE_Q2_0:
++                    case GGML_TYPE_PQ2_0:
++                    case GGML_TYPE_PTQ1_0:
+                     case GGML_TYPE_Q4_0:
+                     case GGML_TYPE_Q4_1:
+                     case GGML_TYPE_Q5_0:
+@@ -4306,6 +4309,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                     case GGML_TYPE_I32:
+                     case GGML_TYPE_Q1_0:
+                     case GGML_TYPE_Q2_0:
++                    case GGML_TYPE_PQ2_0:
++                    case GGML_TYPE_PTQ1_0:
+                     case GGML_TYPE_Q4_0:
+                     case GGML_TYPE_Q4_1:
+                     case GGML_TYPE_Q5_0:
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 5a4a6108b..a19031109 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1,3 +1,4 @@
++// [bonsai] PQ2_0/PTQ1_0 mmvq registration
+ #include "mmvq.cuh"
+ #include "quantize.cuh"
+ #include "unary.cuh"
+@@ -37,6 +38,8 @@ static constexpr __device__ vec_dot_q_cuda_t get_vec_dot_q_cuda(ggml_type type)
+     switch (type) {
+         case GGML_TYPE_Q1_0:    return vec_dot_q1_0_q8_1;
+         case GGML_TYPE_Q2_0:    return vec_dot_q2_0_q8_1;
++        case GGML_TYPE_PQ2_0:   return vec_dot_pq2_0_q8_1;
++        case GGML_TYPE_PTQ1_0:  return vec_dot_ptq1_0_q8_1;
+         case GGML_TYPE_Q4_0:    return vec_dot_q4_0_q8_1;
+         case GGML_TYPE_Q4_1:    return vec_dot_q4_1_q8_1;
+         case GGML_TYPE_Q5_0:    return vec_dot_q5_0_q8_1;
+@@ -66,6 +69,8 @@ static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
+     switch (type) {
+         case GGML_TYPE_Q1_0:    return VDR_Q1_0_Q8_1_MMVQ;
+         case GGML_TYPE_Q2_0:    return VDR_Q2_0_Q8_1_MMVQ;
++        case GGML_TYPE_PQ2_0:   return VDR_PQ2_0_Q8_1_MMVQ;
++        case GGML_TYPE_PTQ1_0:  return VDR_PTQ1_0_Q8_1_MMVQ;
+         case GGML_TYPE_Q4_0:    return VDR_Q4_0_Q8_1_MMVQ;
+         case GGML_TYPE_Q4_1:    return VDR_Q4_1_Q8_1_MMVQ;
+         case GGML_TYPE_Q5_0:    return VDR_Q5_0_Q8_1_MMVQ;
+@@ -1415,6 +1420,18 @@ static void mul_mat_vec_q_switch_type(
+                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
+             break;
++        case GGML_TYPE_PQ2_0:
++            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PQ2_0>
++                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
++                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
++                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
++            break;
++        case GGML_TYPE_PTQ1_0:
++            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PTQ1_0>
++                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
++                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
++                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
++            break;
+         case GGML_TYPE_Q4_0:
+             mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q4_0>
+                 (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
+index d5ff93b91..ff0a134b9 100644
+--- a/ggml/src/ggml-cuda/vecdotq.cuh
++++ b/ggml/src/ggml-cuda/vecdotq.cuh
+@@ -797,6 +797,115 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
+     return d2 * d8 * sumi;
+ }
+ 
++// [bonsai] PQ2_0 / PTQ1_0 dot products against Q8_1
++#define VDR_PQ2_0_Q8_1_MMVQ  1  // one 32-element chunk at a time (same per-chunk codec as Q2_0)
++#define VDR_PTQ1_0_Q8_1_MMVQ 4  // whole 128-block per call: the trit walk is not positional
++
++static __device__ __forceinline__ float vec_dot_pq2_0_q8_1(
++    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
++
++    const block_pq2_0 * bq2_0 = (const block_pq2_0 *) vbq + kbx;
++
++    // Q2_0 group 128: 128 elements, ONE scale, processed as four 32-element chunks
++    // (iqs selects the chunk, 0-3). Same per-chunk 2-bit codec as Q2_0.
++    const float     d2 = bq2_0->d;
++    const int16_t * qs = (const int16_t *) bq2_0->qs + iqs * 4;
++
++    const block_q8_1 * bq8_1_chunk = bq8_1 + iqs;
++
++    int sumi = 0;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        const int q  = qs[j];
++        const int u  = get_int_b4(bq8_1_chunk->qs, j*2+0);
++        const int v  = get_int_b4(bq8_1_chunk->qs, j*2+1);
++
++        const int qe = __byte_perm(0x020100FF, 0x020100FF, q >> 0);
++        const int qo = __byte_perm(0x020100FF, 0x020100FF, q >> 2);
++        const int qx = __byte_perm(qe, qo, 0x5140);
++        const int qy = __byte_perm(qe, qo, 0x7362);
++
++        sumi = ggml_cuda_dp4a(u, qx, sumi);
++        sumi = ggml_cuda_dp4a(v, qy, sumi);
++    }
++
++    const float d8 = __low2float(bq8_1_chunk->ds);
++    return d2 * d8 * sumi;
++}
++
++// Unpacks five trits per step from four packed bytes: returns four signed trits (one per byte)
++// and advances the base-3 state, the same recurrence as the CPU codec.
++static __device__ __forceinline__ int ptq1_0_next4(uint32_t & v_lo, uint32_t & v_hi) {
++    const uint32_t w_lo = v_lo * 3;
++    const uint32_t w_hi = v_hi * 3;
++    v_lo = w_lo & 0x00FF00FF;
++    v_hi = w_hi & 0x00FF00FF;
++    return (int) __vsub4(__byte_perm(w_lo, w_hi, 0x7531), 0x01010101);
++}
++
++// One whole 128-weight block (iqs must be 0) against the four q8_1 blocks covering it.
++// Element order (see ptq1_0_trit): qs[0..15] hold elements 16*t+i, qs[16..23] hold 80+8*t+i,
++// qh[0..1] hold 120+2*t+i; four consecutive elements share one int8x4 activation word.
++static __device__ __forceinline__ float vec_dot_ptq1_0_q8_1(
++    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
++    GGML_UNUSED(iqs);
++
++    const block_ptq1_0 * bq = (const block_ptq1_0 *) vbq + kbx;
++
++    int sumi[4] = {0, 0, 0, 0};   // one integer sum per q8_1 block
++
++    // qs[0..15]: four 4-byte groups g, five steps t, elements 16*t + 4*g + b (b = 0..3)
++#pragma unroll
++    for (int g = 0; g < 4; ++g) {
++        const uint32_t packed = ((const uint32_t *) bq->qs)[g];
++        uint32_t v_lo = __byte_perm(packed, 0, 0x4140);
++        uint32_t v_hi = __byte_perm(packed, 0, 0x4342);
++#pragma unroll
++        for (int t = 0; t < 5; ++t) {
++            const int q    = ptq1_0_next4(v_lo, v_hi);
++            const int e    = 16*t + 4*g;
++            const int u    = get_int_b4(bq8_1[e >> 5].qs, (e & 31) >> 2);
++            sumi[e >> 5]   = ggml_cuda_dp4a(q, u, sumi[e >> 5]);
++        }
++    }
++
++    // qs[16..23]: two 4-byte groups g, five steps t, elements 80 + 8*t + 4*g + b
++#pragma unroll
++    for (int g = 0; g < 2; ++g) {
++        const uint32_t packed = ((const uint32_t *) (bq->qs + 16))[g];
++        uint32_t v_lo = __byte_perm(packed, 0, 0x4140);
++        uint32_t v_hi = __byte_perm(packed, 0, 0x4342);
++#pragma unroll
++        for (int t = 0; t < 5; ++t) {
++            const int q    = ptq1_0_next4(v_lo, v_hi);
++            const int e    = 80 + 8*t + 4*g;
++            const int u    = get_int_b4(bq8_1[e >> 5].qs, (e & 31) >> 2);
++            sumi[e >> 5]   = ggml_cuda_dp4a(q, u, sumi[e >> 5]);
++        }
++    }
++
++    // qh[0..1]: elements 120 + 2*t + i (i = qh byte), four trits per byte
++    {
++        uint32_t v = (uint32_t) bq->qh[0] | ((uint32_t) bq->qh[1] << 16);
++        const int8_t * y3 = (const int8_t *) bq8_1[3].qs;
++#pragma unroll
++        for (int t = 0; t < 4; ++t) {
++            const uint32_t w = v * 3;
++            v = w & 0x00FF00FF;
++            const int t0 = (int) ((w >>  8) & 0xFF) - 1;   // element 120 + 2*t + 0
++            const int t1 = (int) ((w >> 24) & 0xFF) - 1;   // element 120 + 2*t + 1
++            sumi[3] += t0 * y3[24 + 2*t + 0] + t1 * y3[24 + 2*t + 1];
++        }
++    }
++
++    float sum = 0.0f;
++#pragma unroll
++    for (int b = 0; b < 4; ++b) {
++        sum += __low2float(bq8_1[b].ds) * sumi[b];
++    }
++    return __half2float(bq->d) * sum;
++}
++
+ static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
+     const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+ 

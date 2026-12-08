@@ -1,0 +1,59 @@
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
+index 6a66f5b6a..f6874e04b 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cu
++++ b/ggml/src/ggml-cuda/maxwell-planar.cu
+@@ -23,6 +23,15 @@ bool ggml_cuda_mwp_eligible(const ggml_tensor * t, int cc) {
+     if (!ggml_cuda_maxwell_opt_enabled() || !ggml_cuda_mwp_type(t->type) || cc >= GGML_CUDA_CC_DP4A) {
+         return false;
+     }
++    // PTQ1_0 decodes faster through the generic MMVQ path (layers 010-013) than through the planar FP32 kernel
++    // (M60 8.28 vs 5.67 tok/s, M10 2.39 vs 0.22 tok/s, 27B), at the price of the planar prefill GEMM (M60 pp64 22.0 vs 30.6).
++    // GGML_CUDA_MWP_PTQ1=1 restores the planar layout for PTQ1_0.
++    if (t->type == GGML_TYPE_PTQ1_0) {
++        static const bool ptq1_planar = getenv("GGML_CUDA_MWP_PTQ1") != nullptr && atoi(getenv("GGML_CUDA_MWP_PTQ1")) != 0;
++        if (!ptq1_planar) {
++            return false;
++        }
++    }
+     if (t->view_src != nullptr || t->ne[2] != 1 || t->ne[3] != 1) {
+         return false;
+     }
+diff --git a/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh b/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh
+index 568fef9d7..5251b71a0 100644
+--- a/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh
++++ b/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh
+@@ -23,15 +23,19 @@
+ #define PTQ1_0_PT_SMEM_FLOATS 4096
+ 
+ static __device__ __forceinline__ int ptq1_0_pt_dp4a_us(const uint32_t a, const int b, const int c) {
+-    // unsigned bytes of a times signed bytes of b, summed into c (sm_61+; this path is only used on cc >= 7.5)
++    // unsigned bytes of a times signed bytes of b, summed into c
+ #if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A
+     int d;
+     asm("dp4a.u32.s32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
+     return d;
+ #else
+-    GGML_UNUSED_VARS(a, b, c);
+-    NO_DEVICE_CODE;
+-    return 0;
++    // cc < 6.1 (experiment, GGML_CUDA_PTQ1_PT_MAXWELL=1): byte-wise emulation
++    int d = c;
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        d += (int) ((a >> (8*k)) & 0xFF) * (int) (int8_t) ((b >> (8*k)) & 0xFF);
++    }
++    return d;
+ #endif
+ }
+ 
+@@ -378,7 +382,9 @@ static __global__ void quantize_q8_1_pt(const float * x, void * vy, const int64_
+ 
+ static bool ggml_cuda_ptq1_0_pt_enabled(const int cc) {
+     static const bool on = getenv("GGML_CUDA_PTQ1_PT") == nullptr || atoi(getenv("GGML_CUDA_PTQ1_PT")) != 0;
+-    return on && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING && cc < GGML_CUDA_CC_ADA_LOVELACE;
++    static const bool maxwell = getenv("GGML_CUDA_PTQ1_PT_MAXWELL") != nullptr && atoi(getenv("GGML_CUDA_PTQ1_PT_MAXWELL")) != 0;
++    return on && GGML_CUDA_CC_IS_NVIDIA(cc) &&
++           ((cc >= GGML_CUDA_CC_TURING && cc < GGML_CUDA_CC_ADA_LOVELACE) || (maxwell && cc < GGML_CUDA_CC_DP4A));
+ }
+ 
+ // true when the PT path can take this call: the caller then quantizes with ggml_cuda_ptq1_0_pt_quantize and calls

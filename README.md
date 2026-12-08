@@ -4,41 +4,88 @@ Ollama runtime and Docker builds for NVIDIA legacy and current GPUs (Maxwell to 
 with optional native integration of the [Prism Bonsai demo](https://github.com/PrismML-Eng/Bonsai-demo)
 and [Ternary-Bonsai-2-27B-gguf](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf).
 
-## Status (2026-10-08)
+## Performance at a glance
 
-The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The validated base is
-**Ollama v0.40.0** (llama.cpp b11351) with `BONSAI=OFF`; the patches apply unchanged and perform like the previous base (A/B on N02-M60,
-see [docs/TUNING.md](docs/TUNING.md)). GitHub Actions builds the newest Ollama release: the newest image `cuda12-maxwell-0.40.1`
-(revision `b22a75e`) is based on v0.40.1 (nine commits after v0.40.0 without llama.cpp or CUDA changes); it is validated and running on all three hosts.
+Measured against **stock Ollama 0.40.21** on the same hardware, same models, same llama.cpp (b12973). Full tables and method:
+[docs/MEASUREMENT-2026-12-08-performance-matrix.md](docs/MEASUREMENT-2026-12-08-performance-matrix.md).
 
-- **N04-RTX:** all four Ollama instances (`:11434`, `:11435`, `:11436`, `:11442`) run the GitHub Actions image of run 37744806101
-  (v0.40.1, revision `b22a75e`, tag `cuda12-maxwell-0.40.1`, `ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned).
-- **N02-M60:** the nine AI-Village endpoints run the same image (digest-pinned, v0.40.1).
-- **N11-M10:** the same image (digest-pinned, v0.40.1).
+### Maxwell: Tesla M10 / M60 (image class `cuda12-maxwell`)
 
-`qwen3.6:35b` (35.5B, Q4_K_M) runs with a **262144-token context, q4_0 KV cache and all 42 layers on the GPUs** on the pooled instances. Weights,
-KV cache and compute buffers live in VRAM; only small pinned staging buffers stay in host memory.
+| Model (GPUs) | Stock | **Fork** | **Fork + opt-in wide kernel** | Gain |
+|---|---:|---:|---:|---:|
+| qwen3.5:9b (1x M10) | 4.5 tok/s | **8.3** | **10.5** | **+133 %** |
+| qwen3.6:35b MoE (4x M10) | 9.2 | **15.2** | **19.4** | **+111 %** |
+| qwen4:35b-a3b MoE (4x M10) | 4.6 | **11.9** | **15.1** | **+228 %** |
+| gpt-oss:20b (2x M10) ¹ | 5.9 | **10.6** | 10.5 | **+80 %** |
+| qwen3.8:27b dense (4x M10) | 1.3 | **2.8** | 2.9 | **+123 %** |
+| gpt-oss:20b (Tesla M60) | | | | **+47 % decode, +19 % prefill** |
 
-Measured 2026-10-07/08 with `scripts/bench-throughput.sh`-style runs (120-token decode, 2500-word prefill; single runs, ranges over the repeats):
+Decode tok/s, greedy, one run per cell. "Fork" needs no opt-in (dense models are byte-identical to stock; the MoE models match stock in 4 of 5 greedy texts); the wide kernel is `GGML_CUDA_MMVQ_WIDE=1` (Tesla M10 only, small numeric deviation). ¹ measured with MoE-MMQ on, which costs prefill on M10 and is off in the profile. The Tesla M60 row is the new release against stock.
 
-| Host / instance | GPUs | Model | Batch | Pipeline | Decode | Prefill | Host buffer |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| N04-RTX `:11434` | 2× RTX 2060 + 1× RTX 3060 (12 GiB) | `qwen3.6:35b` | 512 | on | 40.0–42.5 tok/s (v0.40.1; 37.8–42.8 on v0.40.0) | 1000–1136 tok/s | 1041 MiB |
-| N04-RTX `:11435` | RTX 2060 + GTX 1060 (6 GiB) | `moe-sovereign-planner-9b` | 512 | on | 23.6–24.1 tok/s (v0.40.1; 24.3–24.4 on v0.40.0) | 693 tok/s | 1057 MiB |
-| N04-RTX `:11436` | 4× Tesla M10 (8 GiB) | `qwen3.6:35b` | 64 | off | 8.8–8.9 tok/s | 31.7 tok/s | 32.8 MiB |
-| N04-RTX `:11442` | 2× Tesla M60 (8 GiB), context 32768 | `llama-guard3:8b` / `qwen3.5:9b` | 1024 (default) | off | 30.3–32.8 / 13.1–13.2 tok/s | 228 / 166 tok/s | 80 MiB |
-| N02-M60 `:11434` (pool) | 4× Tesla M60 (8 GiB) | `qwen3.6:35b` | 64 | off | 13.1–15.8 tok/s idle; 7–8.7 tok/s while all nine agents are busy | 84–85 tok/s | 32.8 MiB |
-| N02-M60 `:11435–11442` | 1× Tesla M60 each, one endpoint per AI-Village agent | 3–4B models, 131072/262144 context | 64 | – | 14.2–23.6 tok/s (one run 12.5), agents active | – | 17–33 MiB |
-| N11-M10 `:11434` | 4× Tesla M10 (8 GiB) | `qwen3.6:35b` | 64 | off | 9.2–9.4 tok/s | 25.0 tok/s | 32.8 MiB |
+### Ampere / Turing: RTX (image class `cuda13-ampere`)
 
-The `:11442` values for `qwen3.5:9b` come from the local build of the same code, the idle values of the N02-M60 pool from the A/B test with the CI candidate of the same base; the N04 and N11-M10 rows are from the v0.40.1 image, the N02-M60 rows from the v0.40.0 image (the v0.40.1 swap there was only observed, see docs/FLEET-STATE.md). One repeat on `:11434` reported 3445 tok/s prefill because a prompt prefix was served from the cache; it is excluded. N04-RTX has 4 vCPUs
-and a high base load, which is why the Tesla rows are below the N02-M60 values for comparable cards.
+| Workload | Previous fork image / without the switch | **Now** |
+|---|---:|---:|
+| qwen4 agent workload (OpenCode, 4 parallel prompts, 6 RTX 2060/3060) | 20.2 tok/s | **25.3** (1 instance) / **28.5** (`NUM_PARALLEL=4`) / **31.7** (2 instances) |
+| Decode with GPU-side sampling (`LLAMA_ARG_BACKEND_SAMPLING=1`) | | **+36 %** (RTX 2060) |
+| Bonsai PTQ1_0 27B ternary model | | **+29 %** (RTX 3060), **+13 %** (RTX 2060) |
 
-- [What the fork does differently from stock](docs/FORK-VS-STOCK.md) – patches, scripts, per-image patch matrix, environment variables.
-- [Tuning and measurements](docs/TUNING.md) – batch size, pipeline parallelism, host buffers, quality check, prompt lengths.
-- [Versioning and tags](docs/VERSIONING.md) – the tag is always the Ollama version a build is based on (git tags and image tags).
-- [Fleet state](docs/FLEET-STATE.md) – live configuration per host, model versions, state of the deployment clones.
-- [CHANGELOG](CHANGELOG.md) and [release automation](GPU-RELEASE-AUTOMATION.md).
+### One switch for all of it: `OLLAMA_PERF_PROFILE=max`
+
+Set this one variable and the entrypoint picks the measured best settings for the GPUs it sees (never overriding what you set):
+
+| GPUs | Switches |
+|---|---|
+| Tesla M10 (CC 5.0) | CUDA graphs on (+65 % MoE decode, bit-identical), wide K-quant kernel (+27 %), GPU-side sampling |
+| Tesla M60 (CC 5.2) | CUDA graphs on, MoE-MMQ (prefill 1.8x), GPU-side sampling |
+| RTX (CC 7.5+) | GPU-side sampling |
+
+## What this fork changes in Ollama
+
+All changes are applied as patch scripts at build time and fail closed (a moved anchor stops the build). Numerically deviating changes are **opt-in**; everything else is bit-identical to stock.
+
+| Area | Modification | Where |
+|---|---|---|
+| **Maxwell kernels** | no-`dp4a` matrix-vector paths: two rows per block (+20 % MoE decode, bit-identical), wide-load K-quant kernels (opt-in), multi-column kernels, MoE-MMQ (opt-in), CUDA graphs on CC < 7.0 (+65 % MoE decode, bit-identical), cuBLAS row slabs for huge output layers | layers 007, 013, 020, 022, `patch-llama-cuda-graphs-legacy.py` |
+| **Bonsai ternary/2-bit models** | `PQ2_0` / `PTQ1_0` tensor types on CPU, Maxwell, Pascal and RTX, with fused prefill GEMMs and decode kernels | layers 001-019 ([BONSAI.md](BONSAI.md)) |
+| **Multi-GPU placement** | greedy layer fill by bandwidth, dynamic GPU pool per model load, tier fitting, up to 12 GPUs per instance, layout cache | `patch-ollama-dynamic-pool.py`, `patch-llama-tier-fitting.py` |
+| **Environment passthrough** | `OLLAMA_NUM_GPU`, `OLLAMA_LOAD_MODE`, `OLLAMA_USE_MLOCK`, `OLLAMA_LLAMA_SERVER_ARGS` reach llama-server (stock drops them) | `patch-ollama-env-passthrough.py` |
+| **Parallel slots** | `OLLAMA_NUM_PARALLEL` defaults to the number of GPUs of the instance | entrypoint |
+| **Sampling and batching** | GPU-side backend sampling, batch size 512 honoured, 2x scheduler hash set | layers 019, 021, `patch-ollama-batch.py` |
+| **Models stock cannot run** | `phi4:14b`, Kolibri-1 on 12 GPUs, qwen4 QSA attention, RPC pooling of GPUs across hosts | layers 021, 023, `patch-ollama-rpc.py` |
+| **Release engineering** | image classes by architecture (Kepler / Maxwell / Ampere), version tags, SASS-level checks, SHA-pinned rollouts | workflow, [docs/VERSIONING.md](docs/VERSIONING.md) |
+
+## Status (2026-12-08)
+
+The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The current release is
+**Ollama v0.40.21** (llama.cpp b12973, revision `809421e`, git tag `v0.40.21-r2`, GitHub run 48051158362, retag run 48074888639) with `BONSAI=ON` (patch layers 001-023, see [BONSAI.md](BONSAI.md)).
+Images (`ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned on the hosts):
+
+| Class | Version tags | Digest |
+|---|---|---|
+| **Maxwell** `cuda12-maxwell` (Tesla M10/M60 and every other GPU from CC 5.0) | `cuda12-maxwell-0.40.21`, `bonsai-cuda12-maxwell-v0.40.21` | `sha256:28a9def6db1bc9540d0fcec0ba4cce16ceaf528db4ef60cd8c7afb49c9fa5a8b` |
+| **Ampere** `cuda13-ampere` (Turing to Blackwell; formerly `cuda13-rtx`, old tags are aliases) | `cuda13-ampere-0.40.21`, `bonsai-cuda13-ampere-v0.40.21`, `cuda13-rtx-0.40.21` | `sha256:7a75344728e77342f01ee9a42f08721ac446f84178b5af17a573fa92ade261bb` |
+
+Pull by tag on any host: `docker pull ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-latest` (or `...:cuda12-maxwell-0.40.21`; RTX-only hosts may use `cuda13-ampere-latest`). Fork environment variables and tested settings: see the tables below and [docs/TUNING.md](docs/TUNING.md).
+
+For every model that stock Ollama 0.40.19 can run, the output at temperature 0 is byte-identical on Tesla M10, Tesla M60 and RTX 2060
+(exception: a quantized q4_0 KV cache on Maxwell is really applied by the fork, so such runs differ numerically from stock; with f16 KV they are identical). The fork is 1.2-2x faster on the Tesla cards
+and up to 4.6x on `gpt-oss:20b` with two RTX 2060. `phi4:14b`, which does not load on stock 0.40.x, works through layer 021.
+Tables: [docs/AUDIT-AND-RESEARCH-2026-11-30.md](docs/AUDIT-AND-RESEARCH-2026-11-30.md); hosts and instances: [docs/FLEET-STATE.md](docs/FLEET-STATE.md); tags: [docs/VERSIONING.md](docs/VERSIONING.md).
+
+Earlier state (2026-10-08): Ollama v0.40.0 / v0.40.1 with `BONSAI=OFF`, `cuda12-maxwell-0.40.1`, run 37744806101.
+
+### Image classes by GPU architecture
+
+| Class | CUDA | GPUs | Image tags (`ghcr.io/h3rb3rn/ollama-legacy`) |
+|---|---|---|---|
+| **Kepler** `cuda11-kepler` | 11.8 | Tesla K80 (CC 3.7), Maxwell; Flash Attention off | `cuda11-kepler-<ollama version>` |
+| **Maxwell** `cuda12-maxwell` | 12.x | Tesla M10/M60, Pascal, Volta, Turing and newer (mixed hosts, CC 5.0-9.0) | `cuda12-maxwell-<ollama version>`, `bonsai-cuda12-maxwell-v<ollama version>` |
+| **Ampere** `cuda13-ampere` | 13 | Turing GTX 16/RTX 20 through Blackwell (CC 7.5-12.0) | `cuda13-ampere-<ollama version>`, `bonsai-cuda13-ampere-v<ollama version>` |
+
+Until 0.40.19 the Ampere class was called `cuda13-rtx` and the Kepler class `cuda11-legacy`. The old `cuda13-rtx-*` tags stay as aliases of the same digests
+(set by the promote and retag jobs); the Dockerfiles are `dockerfiles/Dockerfile.cuda11-kepler`, `Dockerfile.cuda12-maxwell`, `Dockerfile.cuda13-ampere`.
+Version tags: [docs/VERSIONING.md](docs/VERSIONING.md).
 
 ### Fork-specific environment variables
 
@@ -48,12 +95,23 @@ and a high base load, which is why the Tesla rows are below the N02-M60 values f
 | `OLLAMA_DRAFT_NUM_PREDICT` | server-wide default **and upper bound** for `draft_num_predict`, also for the model manifest (the registry's `draft_num_predict 2`); a request value wins; `0` disables MTP (default 0 via gpu-detect; avoids the Maxwell cuBLAS race) |
 | `OLLAMA_UNSUPPORTED_GPU` | `mask` (default), `fail`, `ignore` for GPUs not in the image's `CUDA_ARCHS` |
 | `OLLAMA_ALLOW_UNKNOWN_CC` | explicitly allow unknown compute capabilities |
-| `GGML_CUDA_GRAPHS_LEGACY` | opt-in CUDA graphs on CC < 7.0 |
+| `GGML_CUDA_GRAPHS_LEGACY` | opt-in CUDA graphs on CC < 7.0; bit-identical, +65 % MoE decode on 4x Tesla M10 (qwen3.6:35b 9.2 -> 15.2 tok/s) |
+| `OLLAMA_PERF_PROFILE` | `max` sets the measured best switches for the GPUs of the instance (graphs, wide kernel on M10, MoE-MMQ on M60, backend sampling); never overrides a variable you set; unset = unchanged |
 | `LLAMA_PIPELINE_PARALLEL` | `0` disables llama.cpp pipeline parallelism (multi-GPU layer split): saves pinned host RAM (4× input buffers) and ~100 MiB VRAM per GPU; no gain on Maxwell, +7 % decode / ~+20 % prefill on the RTX pool |
 | `LLAMA_INPUT_LAYER_GPU` | `0` restores upstream CPU placement of the embedding |
 | `OLLAMA_FORCE_GPU_LAYERS` | `1` replaces the fit by a greedy fill (highest CUDA index first, as few GPUs as needed); Kolibri-1 Q4_K_M uses 8 of 12 Tesla M60 |
 | `OLLAMA_LAYER_OVERHEAD_SCALE` | factor on the per-layer weights in the greedy fill (reserve for compute buffers and KV); `1.10` works on 8 GiB M60, `1.03` runs out of memory |
 | `LLAMA_ARG_FIT_TARGET` | fit reserve per GPU in MiB (upstream variable; `256` keeps expert tensors such as `ffn_down_exps`, ~211 MiB, out of host memory) |
+| `OLLAMA_NUM_PARALLEL` | request slots of the instance; **default = number of GPUs of the instance** (entrypoint, only when unset). Each slot has its own KV cache (`n_ctx = num_ctx x parallel`): instances that need the VRAM for one long context set `1` or lower `OLLAMA_CONTEXT_LENGTH`. Measured: 1 Tesla M10, `qwen3.5:9b`, 4 requests: 7.4 -> 11.5 tok/s (`1` -> `4`) |
+| `OLLAMA_NUM_PARALLEL_CAP` | upper limit of the automatic `OLLAMA_NUM_PARALLEL` (unset: no limit) |
+| `OLLAMA_LOAD_MODE` | `auto`, `mmap`, `mlock`, `mmap+mlock`, `dio`, `none`: replaces the `--load-mode` that Ollama passes to llama-server |
+| `OLLAMA_USE_MLOCK` | `1` = `OLLAMA_LOAD_MODE=mmap+mlock` (unless the model must not use mmap) |
+| `OLLAMA_NUM_GPU` | layers on the GPU when the request does not set `num_gpu` (`0` = CPU only) |
+| `OLLAMA_LLAMA_SERVER_ARGS` | extra llama-server command line arguments, split on whitespace and appended last (e.g. `--no-op-offload`) |
+| `GGML_CUDA_MMVQ_WIDE` | opt-in wide-load K-quant matrix-vector kernels (layer 022): `qwen4` on 4x Tesla M10 11.9 -> 15.1 tok/s, qwen3.6:35b 15.2 -> 19.4; **Tesla M10 only**, on Tesla M60 it costs 6 % decode |
+| `GGML_CUDA_MMQ_MOE_MAXWELL` | opt-in MoE integer matmul for CC < 6.1 (layer 020): prefill 1.8x on Tesla M60, **off on Tesla M10** (prefill -57 % qwen3.6, -60 % gpt-oss) |
+| `LLAMA_QSA_GATHER` | opt-in gather branch of the QSA sparse attention (layer 023); neutral on RTX, 5 % slower than the wide kernel alone on M10 with f16 KV, off by default |
+| `OLLAMA_RPC_SERVERS` | comma-separated `host:port` of llama.cpp `rpc-server` instances on other hosts; their GPUs join the pool of this instance, so a model larger than one host's VRAM can load (`cuda12-maxwell` only, PoC, see [docs/RPC-POOL.md](docs/RPC-POOL.md)); unset = unchanged |
 | `OLLAMA_BACKEND_URLS` | comma-separated Ollama URLs; the proxy then sends a request to the backend holding the longest shared prompt prefix (first URL = primary). Needs the proxy (`OLLAMA_AUTO_OPTIMIZE=1`); unset = unchanged |
 
 ### Tuning summary
@@ -97,6 +155,28 @@ Driver Xid messages could not be checked (`dmesg` is not readable for the test u
 
 Tables, context ladder and limits: [docs/TUNING.md](docs/TUNING.md).
 
+### Dense 27B model on legacy Tesla GPUs (N04-RTX, 2026-11-13/14)
+
+`qwen3.8:27b-q4_K_M` (dense, 64 layers, 18 GiB) against `qwen3.6:35b` (MoE) on the two Tesla instances of N04-RTX, Q4_K_M weights, `q4_0` KV cache,
+all layers in VRAM, greedy sampling, `/api/chat` without thinking. Prefill prompts of about 135 and 960 tokens, decode over 32 tokens. Two runs shared the
+host (4 CPU cores) at the same time, so single values scatter; read them as orders of magnitude.
+
+| Instance (GPUs) | Model | Context | Load (s) | VRAM (GiB) | Prefill ~135 / ~960 tok (tok/s) | Decode (tok/s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ollama-m10`, 4× Tesla M10 (32 GiB) | qwen3.8:27b | 131072 | 506 / 518 | 19.9 / 20.1 | 0.2 / 0.5 | 1.69, 0.04 and 0.38, 0.71 (two series) |
+| `ollama-m10`, 4× Tesla M10 | qwen3.6:35b (MoE) | 131072 | 187 | 21.8 | 1.8–16.5 / 2.1–4.8 | 8.4, 5.2 |
+| `ollama-m60-guard`, 2× Tesla M60 + GTX 1060 (21 GiB) | qwen3.8:27b | 65536 | 104 | 17.9 | 21.1 / 43.0 | 2.95, 2.97 |
+
+- **Dense on M10:** prefill stays below 1 tok/s, so long prompts are not usable (a 512-token prompt ran into a 900 s timeout in one series). Decode is below
+  2 tok/s. Maxwell has almost no FP16 throughput and every token passes all 27 B weights; the MoE reads only a fraction of them. The cause was not isolated
+  by a separate test.
+- **256k does not fit:** `qwen3.8:27b` at 262144 runs out of memory on 4× 8 GiB; 131072 is the largest context that loads there.
+- **M60 + GTX 1060:** 21 GiB in total. 131072 left 0.4 GiB per card and a context of 98304 aborted with `CUDA error: out of memory` during the first
+  request (compute buffer); 65536 runs stable. The M60 numbers use half the context of the M10 numbers and a different GPU count, so the two rows are not
+  a like-for-like comparison.
+- **Single runs:** one load per model, prefill with one prompt per size (two for `qwen3.6:35b`), two decode runs. The scatter (decode 0.04 to 1.69 tok/s on
+  the same model and instance) points at CPU contention on the 4-core host; this was not measured.
+
 ## GPU compatibility
 
 This table describes **this repository's compiled targets**, not every GPU
@@ -106,16 +186,16 @@ The authoritative matrix is [presets/gpu-targets.json](presets/gpu-targets.json)
 
 | Variant | Compiled CC | Tesla / data-center examples | GeForce / gamer examples | Runtime status |
 | --- | --- | --- | --- | --- |
-| CUDA11.8 `cuda11-legacy` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **Untested**; compilation passed, F16 KV /FAOFF |
-| CUDA11.8 `cuda11-legacy` | 5.0,5.2 | Tesla M10, M60, M40 | GTX750/750Ti; GTX950/960/970/980/980Ti; Maxwell TITAN X | **Untested with CUDA11**; compiled targets only |
+| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **Untested**; compilation passed, F16 KV /FAOFF |
+| CUDA11.8 `cuda11-kepler` | 5.0,5.2 | Tesla M10, M60, M40 | GTX750/750Ti; GTX950/960/970/980/980Ti; Maxwell TITAN X | **Untested with CUDA11**; compiled targets only |
 | CUDA12.0 `cuda12-maxwell` | 5.0 | Tesla M10 | GTX750/750Ti | **M10 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0, 8.8–8.9 tok/s; Bonsai at 190k on the 0.34.1 build); gamer cards untested |
 | CUDA12.0 `cuda12-maxwell` | 5.2 | Tesla M60, M40 | GTX950/960/970/980/980Ti; Maxwell TITAN X | **M60 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0; twelve GPUs in one instance; single GPUs with 3–4B models at 131072/262144; two GPUs: `llama-guard3:8b`); gamer cards/M40 untested |
 | CUDA12.0 `cuda12-maxwell` | 6.0,6.1 | Tesla P100, P4, P40 | GTX1050/1050Ti/1060/1070/1070Ti/1080/1080Ti; Pascal TITAN X/Xp | **GTX 1060 (6 GiB) tested** (v0.40.0, together with an RTX 2060: `moe-sovereign-planner-9b`, 33/33 layers, 24.3 tok/s); other Pascal cards untested |
 | CUDA12.0 `cuda12-maxwell` | 7.0 | Tesla V100 | TITAN V | Compiled target, **untested** |
 | CUDA12.0 `cuda12-maxwell` | 7.5,8.0,8.6,8.9,9.0 | T4, A100, A10, L4/L40, H100 | RTX20/30/40 series | **RTX2060/RTX3060 tested** (`qwen3.6:35b` at 262144 on v0.40.0, 37.8–42.8 tok/s); other cards untested |
-| CUDA13 `cuda13-rtx` | 7.5 | T4 | GTX16 series; RTX20 series; TITAN RTX | **RTX2060 tested** with Bonsai Q4 at256k; other cards untested |
-| CUDA13 `cuda13-rtx` | 8.0,8.6 | A100, A10 | RTX30 series | **RTX3060 tested** with Bonsai Q4 at256k; other cards untested |
-| CUDA13 `cuda13-rtx` | 8.9,9.0,10.0,12.0 | L4/L40, H100, B200 | RTX40/RTX50 series | Build targets; **untested** |
+| CUDA13 `cuda13-ampere` | 7.5 | T4 | GTX16 series; RTX20 series; TITAN RTX | **RTX2060 tested** with Bonsai Q4 at256k; other cards untested |
+| CUDA13 `cuda13-ampere` | 8.0,8.6 | A100, A10 | RTX30 series | **RTX3060 tested** with Bonsai Q4 at256k; other cards untested |
+| CUDA13 `cuda13-ampere` | 8.9,9.0,10.0,12.0 | L4/L40, H100, B200 | RTX40/RTX50 series | Build targets; **untested** |
 
 CUDA13 cannot compile Maxwell, Pascal or Volta. The `cuda12-maxwell` image therefore also contains the Turing to Hopper targets,
 so hosts that mix Tesla and RTX cards run one image; GTX16 and newer cards can alternatively use CUDA13. CUDA11's current
@@ -240,6 +320,9 @@ validated. With a provisioned inventory, immutable candidates must pass real
 K80/M10/M60/RTX hardware tests before configured rollout, promotion and version
 recording. CUDA11 remains hardware-untested until a real K80 gate passes.
 See [GPU-RELEASE-AUTOMATION.md](GPU-RELEASE-AUTOMATION.md) for runner/config setup.
+
+Already validated digests get their official version tags without a rebuild through the retag-only dispatch (`retag_version`,
+`retag_cuda12_maxwell_digest`, `retag_cuda13_ampere_digest`); the `*-latest` tags stay with the promotion job.
 
 ## Local checks
 

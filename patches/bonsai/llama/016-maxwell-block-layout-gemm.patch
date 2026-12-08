@@ -1,0 +1,206 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 4269c02e6..671fe5b54 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2356,6 +2356,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return false;
+     }
+ 
++    // [maxwell-opt] PQ2_0 / PTQ1_0 in the original block layout on cc < 6.1: fused prefill GEMM (decode uses the generic MMVQ path)
++    if (ne12 == 1 && ne13 == 1 && ne11 >= 2 && ne11 <= 128 && ggml_cuda_mwp_type(src0->type) && ggml_cuda_mwp_mul_mat_gemm_blk(ctx, src0, src1, dst)) {
++        return false;
++    }
++
+     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
+     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
+ 
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
+index f6874e04b..1f620c710 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cu
++++ b/ggml/src/ggml-cuda/maxwell-planar.cu
+@@ -32,6 +32,15 @@ bool ggml_cuda_mwp_eligible(const ggml_tensor * t, int cc) {
+             return false;
+         }
+     }
++    // PQ2_0: the planar layout still decodes 6.5 % faster on sm_50 (Tesla M10, 3.23 vs 3.02 tok/s) while the block layout is 3.5 % faster
++    // on sm_52 (Tesla M60, 10.80 vs 10.43 tok/s) and 3x faster for 8 columns; prefill is equal. GGML_CUDA_MWP_PQ2=0/1 overrides.
++    if (t->type == GGML_TYPE_PQ2_0) {
++        static const int pq2_env = getenv("GGML_CUDA_MWP_PQ2") != nullptr ? atoi(getenv("GGML_CUDA_MWP_PQ2")) : -1;
++        const bool pq2_planar = pq2_env >= 0 ? pq2_env != 0 : cc < 520;
++        if (!pq2_planar) {
++            return false;
++        }
++    }
+     if (t->view_src != nullptr || t->ne[2] != 1 || t->ne[3] != 1) {
+         return false;
+     }
+@@ -840,6 +849,155 @@ bool ggml_cuda_mwp_mul_mat_gemm(ggml_backend_cuda_context & ctx, const ggml_tens
+     return true;
+ }
+ 
++
++// ---------------------------------------------------------------------------------------------------------------------
++// the same fused prefill GEMM on the ORIGINAL block layout (block_pq2_0: 34 B, block_ptq1_0: 28 B), so the weights need no
++// planar relayout and the decode keeps the generic MMVQ path. Same tile, same arithmetic order as k_mwp_gemm, so results
++// are bit-identical to the planar GEMM.
++// ---------------------------------------------------------------------------------------------------------------------
++
++template <bool PTQ>
++__global__ void __launch_bounds__(256) k_mwp_gemm_blk(
++        const char * __restrict__ w, const float * __restrict__ x, float * __restrict__ y,
++        const int rows, const int K, const int ncols, const size_t row_bytes, const int64_t x_stride, const int64_t y_stride) {
++    __shared__ __align__(16) float Ws[MWP_BK][MWP_BM + 4];
++    __shared__ __align__(16) float Xs[MWP_BK][MWP_BN + 4];
++
++    const int t   = threadIdx.x;
++    const int tx  = t & 15, ty = t >> 4;
++    const int ld_row = t >> 2, ld_k = (t & 3) * 8;
++    const int row_base = blockIdx.x * MWP_BM, col_base = blockIdx.y * MWP_BN;
++
++    const int  wrow  = row_base + ld_row;
++    const bool wok   = wrow < rows;
++    const uint8_t * wp = (const uint8_t *) w + (size_t) (wok ? wrow : 0) * row_bytes;
++    const int  xcol  = col_base + ld_row;
++    const bool xok   = xcol < ncols;
++    const float * xp = x + (size_t) (xok ? xcol : 0) * x_stride;
++
++    float acc[4][4] = {};
++
++    for (int k0 = 0; k0 < K; k0 += MWP_BK) {
++        float wv[8];
++        if (!wok) {
++#pragma unroll
++            for (int i = 0; i < 8; ++i) { wv[i] = 0.0f; }
++        } else if (!PTQ) {
++            // block_pq2_0: half d, then 32 code bytes; 8 elements are two consecutive code bytes (2-byte aligned)
++            const int kb = (k0 + ld_k) >> 7, i0 = (k0 + ld_k) & 127;
++            const uint8_t * blk = wp + (size_t) kb * sizeof(block_pq2_0);
++            const float d = __half2float(*(const half *) blk);
++            const uint32_t b2 = *(const uint16_t *) (blk + 2 + (i0 >> 2));
++#pragma unroll
++            for (int i = 0; i < 8; ++i) {
++                wv[i] = (float) ((int) ((b2 >> (2 * i)) & 3) - 1) * d;
++            }
++        } else {
++            // block_ptq1_0: qs[0..15] | qs[16..23] | qh[0..1] | d, see k_mwp_gemm for the element mapping
++            const int kb = (k0 + ld_k) >> 7, i0 = (k0 + ld_k) & 127;
++            const uint8_t * blk = wp + (size_t) kb * sizeof(block_ptq1_0);
++            const float d = __half2float(*(const half *) (blk + 26));
++            if (i0 < 120) {
++                const int t = i0 < 80 ? (i0 >> 4) : ((i0 - 80) >> 3);
++                const uint32_t * src = (const uint32_t *) (i0 < 80 ? blk + (i0 & 15) : blk + 16);
++                // t steps of (v * 3) & 0xFF per byte are one multiplication by 3^t (bytes sit in 16-bit lanes, no carry between them)
++                const uint32_t p3 = t == 0 ? 1u : (t == 1 ? 3u : (t == 2 ? 9u : (t == 3 ? 27u : 81u)));
++#pragma unroll
++                for (int h = 0; h < 2; ++h) {
++                    const uint32_t wd = src[h];
++                    uint32_t vlo = ((wd & 0x00FF00FFu) * p3) & 0x00FF00FFu, vhi = (((wd >> 8) & 0x00FF00FFu) * p3) & 0x00FF00FFu;
++                    const uint32_t mlo = vlo * 3u, mhi = vhi * 3u;
++                    wv[4 * h + 0] = (float) ((int) ((mlo >>  8) & 3) - 1) * d;
++                    wv[4 * h + 1] = (float) ((int) ((mhi >>  8) & 3) - 1) * d;
++                    wv[4 * h + 2] = (float) ((int) ((mlo >> 24) & 3) - 1) * d;
++                    wv[4 * h + 3] = (float) ((int) ((mhi >> 24) & 3) - 1) * d;
++                }
++            } else {
++                // elements 120..127: element 120 + 2*t + h is trit t of qh[h]
++#pragma unroll
++                for (int j = 0; j < 8; ++j) {
++                    const uint32_t v = ((uint32_t) blk[24 + (j & 1)] * ((j >> 1) == 0 ? 1u : ((j >> 1) == 1 ? 3u : ((j >> 1) == 2 ? 9u : 27u)))) & 0xFFu;
++                    wv[j] = (float) ((int) ((v * 3u) >> 8) - 1) * d;
++                }
++            }
++        }
++        float4 xv0 = make_float4(0.f, 0.f, 0.f, 0.f), xv1 = xv0;
++        if (xok) {
++            xv0 = __ldg((const float4 *) (xp + k0 + ld_k));
++            xv1 = __ldg((const float4 *) (xp + k0 + ld_k) + 1);
++        }
++        __syncthreads();
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            Ws[ld_k + i][ld_row] = wv[i];
++        }
++        Xs[ld_k + 0][ld_row] = xv0.x; Xs[ld_k + 1][ld_row] = xv0.y; Xs[ld_k + 2][ld_row] = xv0.z; Xs[ld_k + 3][ld_row] = xv0.w;
++        Xs[ld_k + 4][ld_row] = xv1.x; Xs[ld_k + 5][ld_row] = xv1.y; Xs[ld_k + 6][ld_row] = xv1.z; Xs[ld_k + 7][ld_row] = xv1.w;
++        __syncthreads();
++#pragma unroll
++        for (int k = 0; k < MWP_BK; ++k) {
++            const float4 a = *(const float4 *) &Ws[k][ty * 4];
++            const float4 b = *(const float4 *) &Xs[k][tx * 4];
++            const float av[4] = {a.x, a.y, a.z, a.w}, bv[4] = {b.x, b.y, b.z, b.w};
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++#pragma unroll
++                for (int c = 0; c < 4; ++c) {
++                    acc[r][c] = fmaf(av[r], bv[c], acc[r][c]);
++                }
++            }
++        }
++    }
++
++#pragma unroll
++    for (int c = 0; c < 4; ++c) {
++        const int col = col_base + tx * 4 + c;
++        if (col >= ncols) {
++            continue;
++        }
++#pragma unroll
++        for (int r = 0; r < 4; ++r) {
++            const int row = row_base + ty * 4 + r;
++            if (row < rows) {
++                y[(size_t) col * y_stride + row] = acc[r][c];
++            }
++        }
++    }
++}
++
++// block-layout weight (no planar relayout), cc < 6.1, 2..128 columns; GGML_CUDA_MWP_GEMM=0 switches it off,
++// GGML_CUDA_MWP_GEMM_MIN=n sets the smallest column count (default 9: up to 8 columns the generic multi-column MMVQ is faster)
++bool ggml_cuda_mwp_mul_mat_gemm_blk(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    static const bool off = getenv("GGML_CUDA_MWP_GEMM") != nullptr && atoi(getenv("GGML_CUDA_MWP_GEMM")) == 0;
++    static const int  cmin = getenv("GGML_CUDA_MWP_GEMM_MIN") != nullptr ? atoi(getenv("GGML_CUDA_MWP_GEMM_MIN")) : 9;
++    if (off || !ggml_cuda_maxwell_opt_enabled() || !ggml_cuda_mwp_type(src0->type) || ggml_cuda_mwp_is_planar(src0) ||
++            src1->ne[1] < cmin || src1->ne[1] > 128 || src0->view_src != nullptr || src0->ne[2] != 1 || src0->ne[3] != 1 ||
++            src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
++            src1->ne[2] != 1 || src1->ne[3] != 1 || src1->ne[0] != src0->ne[0] || (src0->ne[0] % QK_PQ2_0) != 0 ||
++            src1->nb[0] != sizeof(float) || (src1->nb[1] % 16) != 0 || (((uintptr_t) src1->data) & 15) != 0 ||
++            dst->nb[0] != sizeof(float) || (dst->nb[1] % sizeof(float)) != 0 || dst->ne[0] != src0->ne[1]) {
++        return false;
++    }
++    const int cc = ggml_cuda_info().devices[ctx.device].cc;
++    const bool ptq = src0->type == GGML_TYPE_PTQ1_0;
++    // PQ2_0 needs 2-byte, PTQ1_0 4-byte alignment of the rows (28 B blocks keep it, 34 B blocks keep 2)
++    if (cc >= GGML_CUDA_CC_DP4A || (((uintptr_t) src0->data) & (ptq ? 3 : 1)) != 0 || (src0->nb[1] & (ptq ? 3 : 1)) != 0) {
++        return false;
++    }
++    const int rows = (int) src0->ne[1], ncols = (int) src1->ne[1];
++    const dim3 grid((rows + MWP_BM - 1) / MWP_BM, (ncols + MWP_BN - 1) / MWP_BN);
++    const int64_t xs = src1->nb[1] / sizeof(float), ys = dst->nb[1] / sizeof(float);
++    if (ptq) {
++        k_mwp_gemm_blk<true ><<<grid, 256, 0, ctx.stream()>>>((const char *) src0->data, (const float *) src1->data, (float *) dst->data,
++                rows, (int) src0->ne[0], ncols, src0->nb[1], xs, ys);
++    } else {
++        k_mwp_gemm_blk<false><<<grid, 256, 0, ctx.stream()>>>((const char *) src0->data, (const float *) src1->data, (float *) dst->data,
++                rows, (int) src0->ne[0], ncols, src0->nb[1], xs, ys);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    return true;
++}
++
+ template <bool PTQ>
+ __global__ void k_mwp_get_rows(const char * __restrict__ w, const char * __restrict__ ids, float * __restrict__ dst, const int K,
+         const size_t row_bytes, const int64_t ne10, const int64_t ne11, const size_t nb10, const size_t nb11, const size_t nb12,
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cuh b/ggml/src/ggml-cuda/maxwell-planar.cuh
+index b07e78e12..d04f3fa6b 100644
+--- a/ggml/src/ggml-cuda/maxwell-planar.cuh
++++ b/ggml/src/ggml-cuda/maxwell-planar.cuh
+@@ -42,6 +42,9 @@ bool ggml_cuda_mwp_mul_mat_vec(ggml_backend_cuda_context & ctx, const ggml_tenso
+ // fused decode-on-load GEMM for ne11 >= 2 (prefill, verify batches the column kernel does not cover); false = not covered
+ bool ggml_cuda_mwp_mul_mat_gemm(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+ 
++// same fused GEMM on the original block layout (no planar relayout), cc < 6.1
++bool ggml_cuda_mwp_mul_mat_gemm_blk(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
+ // contiguous F32/F16 dequantization of a planar tensor ([rows][K])
+ void ggml_cuda_mwp_to_f32(const ggml_tensor * src0, float * dst, cudaStream_t stream);
+ void ggml_cuda_mwp_to_f16(const ggml_tensor * src0, half  * dst, cudaStream_t stream);

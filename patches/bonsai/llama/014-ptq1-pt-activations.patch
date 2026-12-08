@@ -1,0 +1,448 @@
+diff --git a/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh b/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh
+new file mode 100644
+index 000000000..568fef9d7
+--- /dev/null
++++ b/ggml/src/ggml-cuda/mmvq-ptq1_0-pt.cuh
+@@ -0,0 +1,411 @@
++// PTQ1_0 one-column mat-vec on a planar-transposed (PT) activation layout, Turing and Ampere.
++//
++// Why: the stock path hands every thread one 128-weight block and walks the Q8_1 activations as 32 scattered 4-byte
++// loads out of 36-byte block_q8_1 structs. In the PT layout the 128 quants a thread needs are eight aligned 16-byte
++// pieces (one per plane) and the four (d, exact int sum) scales are a ninth, so a warp load touches 4 cache lines
++// instead of 32 and the digit bias {0,1,2} -> {-1,0,+1} is folded into one subtraction per 32-block with a mixed-sign
++// dp4a. The kernel design follows the planar kernel of PrismML's llama.cpp fork (mmvq-ptq1_0.cuh); only the one-column
++// case is ported.
++//
++// Layout of one activation column (padded row length ne0, nblk = ne0 / 128), same bytes per row as block_q8_1:
++//   plane t (t = 0..7): nblk * 16 bytes, byte b of block kb is the quant of element kb*128 + t*16 + b
++//   plane 8:            nblk * 16 bytes, block kb holds 4 half2 (d, raw int sum bits), one per 32-element sub-block
++//
++// Opt-out: GGML_CUDA_PTQ1_PT=0. Only used for PTQ1_0, one column, plain 2D, cc 7.5 .. < 8.9.
++#pragma once
++
++#include "common.cuh"
++#include "unary.cuh"
++#include "vecdotq.cuh"
++
++#define PTQ1_0_PT_THREADS     128
++#define PTQ1_0_PT_MAX_ROWS    16
++#define PTQ1_0_PT_SMEM_FLOATS 4096
++
++static __device__ __forceinline__ int ptq1_0_pt_dp4a_us(const uint32_t a, const int b, const int c) {
++    // unsigned bytes of a times signed bytes of b, summed into c (sm_61+; this path is only used on cc >= 7.5)
++#if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A
++    int d;
++    asm("dp4a.u32.s32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
++    return d;
++#else
++    GGML_UNUSED_VARS(a, b, c);
++    NO_DEVICE_CODE;
++    return 0;
++#endif
++}
++
++static __device__ __forceinline__ int ptq1_0_pt_int4_at(const int4 & v, const int k) {
++    switch (k & 3) {
++        case 0:  return v.x;
++        case 1:  return v.y;
++        case 2:  return v.z;
++        default: return v.w;
++    }
++}
++
++// one base-3 digit step on four bytes held as two 16-bit-lane words: returns the raw digits (0, 1, 2) as four unsigned bytes
++static __device__ __forceinline__ uint32_t ptq1_0_pt_trit_step(uint32_t & vlo, uint32_t & vhi) {
++    const uint32_t wlo = vlo * 3;
++    const uint32_t whi = vhi * 3;
++    vlo = wlo & 0x00FF00FF;
++    vhi = whi & 0x00FF00FF;
++    return __byte_perm(wlo, whi, 0x7531);
++}
++
++// number of 128-element blocks in a row padded to MATRIX_ROW_PADDING
++static __host__ __device__ __forceinline__ int ptq1_0_pt_nblk(const int ncols_x) {
++    return ((ncols_x + MATRIX_ROW_PADDING - 1) / MATRIX_ROW_PADDING) * (MATRIX_ROW_PADDING / QK_PTQ1_0);
++}
++
++// Dot products of ROWS PTQ1_0 blocks (the same block index of ROWS rows) with one activation column.
++// The integer sum of each 32-element sub-block is folded into the fp32 accumulator when the sub-block is complete,
++// corrected by the exact integer activation sum stored in the layout: sum((q-1)*a) = sum(q*a) - sum(a).
++template <int ROWS>
++static __device__ __forceinline__ void ptq1_0_pt_block_dot(
++        const block_ptq1_0 * const (&bq)[ROWS], const char * const ycol, const int kbx, const int nblk, float (&result)[ROWS]) {
++    const int4 dsraw = *((const int4 *) ycol + 8*nblk + kbx);
++
++    int   sumi[ROWS];
++    float acc[ROWS];
++#pragma unroll
++    for (int i = 0; i < ROWS; ++i) {
++        sumi[i] = 0;
++        acc[i]  = 0.0f;
++    }
++
++    auto fold = [&](const int k) {
++        const half2 ds   = ((const half2 *) &dsraw)[k];
++        const float d8   = __low2float(ds);
++        const int   isum = __half_as_short(__high2half(ds));
++#pragma unroll
++        for (int i = 0; i < ROWS; ++i) {
++            acc[i]  = __fmaf_rn(d8, (float) (sumi[i] - isum), acc[i]);
++            sumi[i] = 0;
++        }
++    };
++
++    // qs[0..15]: four groups of four bytes, five trits each: element 16*t + 4*g + b, plane t holds words 4*t .. 4*t+3
++    uint32_t vlo[ROWS][4];
++    uint32_t vhi[ROWS][4];
++#pragma unroll
++    for (int i = 0; i < ROWS; ++i) {
++#pragma unroll
++        for (int g = 0; g < 4; ++g) {
++            const uint32_t packed = get_int_b4(bq[i]->qs, g);
++            vlo[i][g] = __byte_perm(packed, 0, 0x4140);
++            vhi[i][g] = __byte_perm(packed, 0, 0x4342);
++        }
++    }
++#pragma unroll
++    for (int t = 0; t < 5; ++t) {
++        const int4 u = *((const int4 *) ycol + t*nblk + kbx);
++#pragma unroll
++        for (int i = 0; i < ROWS; ++i) {
++#pragma unroll
++            for (int g = 0; g < 4; ++g) {
++                const uint32_t q = ptq1_0_pt_trit_step(vlo[i][g], vhi[i][g]);
++                sumi[i] = ptq1_0_pt_dp4a_us(q, ptq1_0_pt_int4_at(u, g), sumi[i]);
++            }
++        }
++        if (t == 1) {
++            fold(0); // elements 0..31 done
++        }
++        if (t == 3) {
++            fold(1); // elements 32..63 done
++        }
++    }
++
++    // qs[16..23]: two groups of four bytes, five trits each: element 80 + 8*t + 4*g + b,
++    // words 20..29 live in planes 5, 6 and the lower half of 7
++    uint32_t vlo2[ROWS][2];
++    uint32_t vhi2[ROWS][2];
++#pragma unroll
++    for (int i = 0; i < ROWS; ++i) {
++#pragma unroll
++        for (int g = 0; g < 2; ++g) {
++            const uint32_t packed = get_int_b4(bq[i]->qs + 16, g);
++            vlo2[i][g] = __byte_perm(packed, 0, 0x4140);
++            vhi2[i][g] = __byte_perm(packed, 0, 0x4342);
++        }
++    }
++    int4 u2 = make_int4(0, 0, 0, 0);
++#pragma unroll
++    for (int t = 0; t < 5; ++t) {
++        if (t % 2 == 0) {
++            u2 = *((const int4 *) ycol + (5 + t/2)*nblk + kbx);
++        }
++#pragma unroll
++        for (int i = 0; i < ROWS; ++i) {
++#pragma unroll
++            for (int g = 0; g < 2; ++g) {
++                const uint32_t q = ptq1_0_pt_trit_step(vlo2[i][g], vhi2[i][g]);
++                const int w = 20 + 2*t + g; // word index within the 128-element block
++                sumi[i] = ptq1_0_pt_dp4a_us(q, ptq1_0_pt_int4_at(u2, w & 3), sumi[i]);
++            }
++        }
++        if (t == 1) {
++            fold(2); // elements 64..95 done
++        }
++    }
++
++    // qh: two bytes, four trits each, interleaved: element 120 + 2*t + h -> words 30, 31, the upper half of plane 7 (u2)
++#pragma unroll
++    for (int i = 0; i < ROWS; ++i) {
++        uint32_t v = (uint32_t) bq[i]->qh[0] | ((uint32_t) bq[i]->qh[1] << 16);
++#pragma unroll
++        for (int t = 0; t < 4; t += 2) {
++            const uint32_t w0 = v * 3;
++            v                 = w0 & 0x00FF00FF;
++            const uint32_t w1 = v * 3;
++            v                 = w1 & 0x00FF00FF;
++            const uint32_t q = __byte_perm(w0, w1, 0x7531);
++            sumi[i] = ptq1_0_pt_dp4a_us(q, ptq1_0_pt_int4_at(u2, 2 + t/2), sumi[i]);
++        }
++    }
++    fold(3); // elements 96..127 done
++
++#pragma unroll
++    for (int i = 0; i < ROWS; ++i) {
++        result[i] = __fmul_rn((float) bq[i]->d, acc[i]);
++    }
++}
++
++// rows_per_cta: fill whole 128-thread iterations where possible, within the shared memory budget
++static __host__ int ptq1_0_pt_rows_per_cta(const int blocks_per_row, const int rows_per_item) {
++    int rmax = PTQ1_0_PT_SMEM_FLOATS / (blocks_per_row + 1);
++    rmax = rmax < rows_per_item ? rows_per_item : (rmax > PTQ1_0_PT_MAX_ROWS ? PTQ1_0_PT_MAX_ROWS : rmax);
++    rmax -= rmax % rows_per_item;
++    int best = rows_per_item;
++    double best_util = 0.0;
++    for (int r = rows_per_item; r <= rmax; r += rows_per_item) {
++        const int items = (r / rows_per_item) * blocks_per_row;
++        const int iters = (items + PTQ1_0_PT_THREADS - 1) / PTQ1_0_PT_THREADS;
++        const double util = (double) items / (double) (iters * PTQ1_0_PT_THREADS);
++        if (util > best_util + 1e-9) {
++            best_util = util;
++            best = r;
++        }
++        if (util > 0.999) {
++            break;
++        }
++    }
++    return best;
++}
++
++static __host__ int ptq1_0_pt_rows_per_item_for_cc(const int cc) {
++    return cc == 860 ? 1 : 4; // the one-row tile is the one tuned on sm_86, the four-row tile everywhere else
++}
++
++static __host__ size_t ptq1_0_pt_smem_bytes(const int blocks_per_row, const int rows_per_item, const bool has_gate) {
++    return (size_t) ptq1_0_pt_rows_per_cta(blocks_per_row, rows_per_item) * (blocks_per_row + 1) * sizeof(float) * (has_gate ? 2 : 1);
++}
++
++template <int ROWS, bool has_fusion, bool has_gate>
++__launch_bounds__(PTQ1_0_PT_THREADS, 4)
++static __global__ void mul_mat_vec_ptq1_0_pt(
++        const void * vx_, const void * vy_, const ggml_cuda_mm_fusion_args_device fusion, float * dst_,
++        const int ncols_x, const int nrows_x, const int stride_row_x, const int rows_per_cta, const uint3 bpr_fd) {
++    const void * GGML_CUDA_RESTRICT vx  = vx_;
++    const void * GGML_CUDA_RESTRICT vy  = vy_;
++    float      * GGML_CUDA_RESTRICT dst = dst_;
++    ggml_cuda_pdl_sync();
++    extern __shared__ float partials[];        // [rows_per_cta][bprp], then partials_gate
++    const int bpr  = ncols_x / QK_PTQ1_0;      // K blocks per row
++    const int bprp = bpr + 1;                  // odd stride: conflict-free epilogue reads
++    [[maybe_unused]] float * partials_gate = partials + rows_per_cta*bprp;
++
++    const int nblk = ptq1_0_pt_nblk(ncols_x);
++    const int row0 = rows_per_cta * blockIdx.x;
++    const int tid  = threadIdx.x;
++    const int n_rows_cta = min(rows_per_cta, nrows_x - row0);
++    const char * ycol = (const char *) vy;
++
++    const int n_items = (rows_per_cta / ROWS) * bpr;
++    for (int idx = tid; idx < n_items; idx += PTQ1_0_PT_THREADS) {
++        const int rg  = fastdiv((uint32_t) idx, bpr_fd); // row group within the CTA
++        const int kbx = idx - rg*bpr;
++
++        const block_ptq1_0 * bq[ROWS];
++#pragma unroll
++        for (int i = 0; i < ROWS; ++i) {
++            int r = rg*ROWS + i;
++            r = r < n_rows_cta ? r : n_rows_cta - 1; // clamp the tail, that result is not written
++            bq[i] = (const block_ptq1_0 *) vx + (int64_t) (row0 + r)*stride_row_x + kbx;
++        }
++        float dots[ROWS];
++        ptq1_0_pt_block_dot<ROWS>(bq, ycol, kbx, nblk, dots);
++#pragma unroll
++        for (int i = 0; i < ROWS; ++i) {
++            partials[(rg*ROWS + i)*bprp + kbx] = dots[i];
++        }
++        if constexpr (has_gate) {
++            const block_ptq1_0 * bg[ROWS];
++#pragma unroll
++            for (int i = 0; i < ROWS; ++i) {
++                int r = rg*ROWS + i;
++                r = r < n_rows_cta ? r : n_rows_cta - 1;
++                bg[i] = (const block_ptq1_0 *) fusion.gate + (int64_t) (row0 + r)*stride_row_x + kbx;
++            }
++            ptq1_0_pt_block_dot<ROWS>(bg, ycol, kbx, nblk, dots);
++#pragma unroll
++            for (int i = 0; i < ROWS; ++i) {
++                partials_gate[(rg*ROWS + i)*bprp + kbx] = dots[i];
++            }
++        }
++    }
++
++    __syncthreads();
++
++    // One thread per row: four interleaved accumulators (k mod 4), then (s0+s1)+(s2+s3).
++    for (int r = tid; r < rows_per_cta; r += PTQ1_0_PT_THREADS) {
++        const int row = row0 + r;
++        const float * src = partials + r*bprp;
++
++        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
++        [[maybe_unused]] float g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f;
++        int kbx = 0;
++        for (; kbx + 4 <= bpr; kbx += 4) {
++            s0 += src[kbx + 0]; s1 += src[kbx + 1]; s2 += src[kbx + 2]; s3 += src[kbx + 3];
++            if constexpr (has_gate) {
++                const float * sg = partials_gate + r*bprp;
++                g0 += sg[kbx + 0]; g1 += sg[kbx + 1]; g2 += sg[kbx + 2]; g3 += sg[kbx + 3];
++            }
++        }
++        for (; kbx < bpr; ++kbx) {
++            s0 += src[kbx];
++            if constexpr (has_gate) {
++                g0 += partials_gate[r*bprp + kbx];
++            }
++        }
++        const float sum = (s0 + s1) + (s2 + s3);
++        [[maybe_unused]] const float sum_gate = (g0 + g1) + (g2 + g3);
++
++        if (row < nrows_x) {
++            float result = sum;
++            if constexpr (has_fusion) {
++                if (fusion.x_bias) {
++                    result += ((const float *) fusion.x_bias)[row];
++                }
++                if constexpr (has_gate) {
++                    float gate_value = sum_gate;
++                    if (fusion.gate_bias) {
++                        gate_value += ((const float *) fusion.gate_bias)[row];
++                    }
++                    switch (fusion.glu_op) {
++                        case GGML_GLU_OP_SWIGLU:
++                            result *= ggml_cuda_op_silu_single(gate_value);
++                            break;
++                        case GGML_GLU_OP_GEGLU:
++                            result *= ggml_cuda_op_gelu_single(gate_value);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_OAI:
++                            result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
++                            break;
++                        case GGML_GLU_OP_SWIGLU_CLAMP:
++                            result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, fusion.glu_limit);
++                            break;
++                        default:
++                            result = result * gate_value;
++                            break;
++                    }
++                }
++            }
++            dst[row] = result;
++        }
++    }
++}
++
++template <int ROWS>
++static void mul_mat_vec_ptq1_0_pt_launch(
++        const void * vx, const void * vy, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
++        const int ncols_x, const int nrows_x, const int stride_row_x, cudaStream_t stream) {
++    const int bpr = ncols_x / QK_PTQ1_0;
++    const bool has_gate   = fusion.gate != nullptr;
++    const bool has_fusion = has_gate || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
++
++    const int rows_per_cta = ptq1_0_pt_rows_per_cta(bpr, ROWS);
++    const uint3 bpr_fd = init_fastdiv_values((uint32_t) bpr);
++    const dim3 block_nums((nrows_x + rows_per_cta - 1) / rows_per_cta, 1, 1);
++    const dim3 block_dims(PTQ1_0_PT_THREADS, 1, 1);
++    const size_t smem = ptq1_0_pt_smem_bytes(bpr, ROWS, has_gate);
++    const ggml_cuda_kernel_launch_params lp = ggml_cuda_kernel_launch_params(block_nums, block_dims, smem, stream);
++
++#define PTQ1_0_PT_LAUNCH(FUS, GATE) \
++    ggml_cuda_kernel_launch(mul_mat_vec_ptq1_0_pt<ROWS, FUS, GATE>, lp, vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, rows_per_cta, bpr_fd)
++
++    if (has_fusion) {
++        if (has_gate) {
++            PTQ1_0_PT_LAUNCH(true, true);
++        } else {
++            PTQ1_0_PT_LAUNCH(true, false);
++        }
++        return;
++    }
++    PTQ1_0_PT_LAUNCH(false, false);
++#undef PTQ1_0_PT_LAUNCH
++}
++
++// Quantize one activation column (ne0 padded floats, ne0 % 512 == 0) into the PT layout. Same quantization as quantize_q8_1.
++__launch_bounds__(CUDA_QUANTIZE_BLOCK_SIZE, 1)
++static __global__ void quantize_q8_1_pt(const float * x, void * vy, const int64_t ne00, const int64_t ne0) {
++    const int64_t i0 = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i0 >= ne0) {
++        return;
++    }
++    const float xi = i0 < ne00 ? x[i0] : 0.0f;
++    float amax = fabsf(xi);
++    amax = warp_reduce_max<QK8_1>(amax);
++
++    const float  d = amax / 127.0f;
++    const int8_t q = amax == 0.0f ? 0 : roundf(xi / d);
++
++    char * ycol = (char *) vy;
++    const int64_t nblk = ne0 / QK_PTQ1_0;
++    const int64_t kb   = i0 / QK_PTQ1_0;
++    const int     e    = i0 % QK_PTQ1_0;
++    ycol[((e / 16)*nblk + kb) * 16 + (e % 16)] = q;
++
++    int isum = q;
++    isum = warp_reduce_sum<QK8_1>(isum);
++    if (i0 % QK8_1 > 0) {
++        return;
++    }
++    // |isum| <= 32*127 fits int16; keep the raw bits in the half slot (read back with __half_as_short)
++    half2 * ds = (half2 *) (ycol + 8*nblk*16) + kb*4 + e / QK8_1;
++    *ds = make_half2(__float2half(d), __short_as_half((short) isum));
++}
++
++static bool ggml_cuda_ptq1_0_pt_enabled(const int cc) {
++    static const bool on = getenv("GGML_CUDA_PTQ1_PT") == nullptr || atoi(getenv("GGML_CUDA_PTQ1_PT")) != 0;
++    return on && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING && cc < GGML_CUDA_CC_ADA_LOVELACE;
++}
++
++// true when the PT path can take this call: the caller then quantizes with ggml_cuda_ptq1_0_pt_quantize and calls
++// ggml_cuda_ptq1_0_pt_mul_mat_vec
++static bool ggml_cuda_ptq1_0_pt_applicable(
++        const int cc, const int64_t ne00, const int64_t nrows_x, const ggml_cuda_mm_fusion_args_device & fusion, const size_t smpb) {
++    if (!ggml_cuda_ptq1_0_pt_enabled(cc) || ne00 % QK_PTQ1_0 != 0) {
++        return false;
++    }
++    if (fusion.x_scale || fusion.gate_scale || fusion.shared_up) {
++        return false;
++    }
++    GGML_UNUSED(nrows_x);
++    return ptq1_0_pt_smem_bytes((int) (ne00 / QK_PTQ1_0), ptq1_0_pt_rows_per_item_for_cc(cc), fusion.gate != nullptr) <= smpb;
++}
++
++static void ggml_cuda_ptq1_0_pt_quantize(const float * x, void * vy, const int64_t ne00, const int64_t ne0_padded, cudaStream_t stream) {
++    const int64_t block_num_x = (ne0_padded + CUDA_QUANTIZE_BLOCK_SIZE - 1) / CUDA_QUANTIZE_BLOCK_SIZE;
++    quantize_q8_1_pt<<<dim3(block_num_x, 1, 1), dim3(CUDA_QUANTIZE_BLOCK_SIZE, 1, 1), 0, stream>>>(x, vy, ne00, ne0_padded);
++}
++
++static void ggml_cuda_ptq1_0_pt_mul_mat_vec(
++        const int cc, const void * vx, const void * vy, const ggml_cuda_mm_fusion_args_device & fusion, float * dst,
++        const int ncols_x, const int nrows_x, const int stride_row_x, cudaStream_t stream) {
++    if (ptq1_0_pt_rows_per_item_for_cc(cc) == 1) {
++        mul_mat_vec_ptq1_0_pt_launch<1>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stream);
++    } else {
++        mul_mat_vec_ptq1_0_pt_launch<4>(vx, vy, fusion, dst, ncols_x, nrows_x, stride_row_x, stream);
++    }
++}
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 26d78b794..c3071050e 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -4,6 +4,7 @@
+ #include "unary.cuh"
+ #include "vecdotq.cuh"
+ #include "maxwell-planar.cuh"
++#include "mmvq-ptq1_0-pt.cuh"
+ 
+ #include <cstdint>
+ #include <type_traits>
+@@ -1688,6 +1689,18 @@ void ggml_cuda_mul_mat_vec_q(
+ 
+     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+     ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
++
++    // [bonsai-opt] PTQ1_0 one column, plain 2D, Turing/Ampere: planar-transposed activations and a dedicated kernel
++    if (src0->type == GGML_TYPE_PTQ1_0 && !ids && ne11 == 1 && ne12 == 1 && ne13 == 1 && ne02 == 1 && ne03 == 1 &&
++        ne2 == 1 && ne3 == 1 && src1->type == GGML_TYPE_F32 && src1->nb[1] == (size_t) ne10*ts_src1) {
++        const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
++        if (ggml_cuda_ptq1_0_pt_applicable(cc, ne00, ne01, fusion_local, ggml_cuda_info().devices[ggml_cuda_get_device()].smpb)) {
++            ggml_cuda_ptq1_0_pt_quantize((const float *) src1->data, src1_q8_1.get(), ne10, ne10_padded, stream);
++            ggml_cuda_ptq1_0_pt_mul_mat_vec(cc, src0->data, src1_q8_1.get(), fusion_local, dst_d, ne00, ne01,
++                                            src0->nb[1] / ts_src0, stream);
++            return;
++        }
++    }
+     {
+         const int64_t s11 = src1->nb[1] / ts_src1;
+         const int64_t s12 = src1->nb[2] / ts_src1;

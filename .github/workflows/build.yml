@@ -18,7 +18,31 @@ on:
         required: false
         default: latest
       bonsai:
-        description: 'Build the pinned Prism Bonsai runtime (ON/OFF). Default follows repo variable OLLAMA_BONSAI, else OFF.'
+        description: 'Add the Prism Bonsai tensor types to the CUDA 12/13 builds (ON/OFF). Default follows repo variable OLLAMA_BONSAI, else OFF.'
+        required: false
+        default: ''
+      cuda12_version:
+        description: 'CUDA toolkit of the cuda12-maxwell image (default 12.0.1; e.g. 12.8.1 to match the CUDA runtime of stock Ollama)'
+        required: false
+        default: ''
+      bonsai_max_layer:
+        description: 'Bisection only: apply the Bonsai layers 001..N (default all)'
+        required: false
+        default: ''
+      retag_version:
+        description: 'Only assign the official version tags (no build): Ollama version without the leading v, e.g. 0.40.19. Needs both digests below.'
+        required: false
+        default: ''
+      retag_cuda12_maxwell_digest:
+        description: 'retag only: digest (sha256:...) of the validated cuda12-maxwell image'
+        required: false
+        default: ''
+      retag_cuda13_ampere_digest:
+        description: 'retag only: digest (sha256:...) of the validated cuda13-ampere image'
+        required: false
+        default: ''
+      retag_latest:
+        description: "retag only: 'true' also moves <variant>-latest and bonsai-<variant>-latest to these digests"
         required: false
         default: ''
   repository_dispatch:
@@ -34,13 +58,15 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/ollama-legacy
-  # Bonsai pins its own llama.cpp tree and needs per-release compat work; the plain fork
-  # build (OFF) must keep working for every upstream release meanwhile.
+  # Bonsai (Prism PQ2_0/PTQ1_0 tensor types) is a patch series on Ollama's own llama.cpp (patches/bonsai/llama);
+  # the plain fork build (OFF) stays the default and keeps working for every upstream release.
   BONSAI: ${{ inputs.bonsai || vars.OLLAMA_BONSAI || 'OFF' }}
 
 jobs:
   prepare:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Releases come from the default branch. A manual dispatch from another branch is allowed only for
+    # Bonsai builds: those images carry candidate tags only and never move the `<variant>-<version>` tags.
+    if: inputs.retag_version == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.bonsai == 'ON'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -77,6 +103,10 @@ jobs:
         run: |
           set -euo pipefail
           BUILDS=$(python3 scripts/release-matrix.py)
+          if [ "$BONSAI" = ON ]; then
+            # Bonsai tensor types are patched into the CUDA 12/13 builds only (not K80/CUDA 11).
+            BUILDS=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["include"]=[i for i in d["include"] if i["variant"]!="cuda11-kepler"]; print(json.dumps(d))' "$BUILDS")
+          fi
           echo "builds=$BUILDS" >> "$GITHUB_OUTPUT"
           if [ -z "$OLLAMA_GPU_TEST_TARGETS" ]; then
             echo 'hardware={"include":[]}' >> "$GITHUB_OUTPUT"
@@ -118,6 +148,8 @@ jobs:
             OLLAMA_VERSION=${{ needs.prepare.outputs.version }}
             BONSAI=${{ env.BONSAI }}
             CUDA_ARCHITECTURES=${{ matrix.architectures }}
+            CUDA12_VERSION=${{ inputs.cuda12_version || '12.0.1' }}
+            BONSAI_MAX_LAYER=${{ inputs.bonsai_max_layer || '999' }}
             GGML_CUDA_FA=${{ matrix.flash_attention }}
             JOBS=4
           # Every build is also tagged with the Ollama version it is based on (`<variant>-<version>`, e.g. cuda12-maxwell-0.40.0).
@@ -131,10 +163,12 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
-            org.opencontainers.image.description=Ollama with pinned Prism Bonsai runtime; ${{ matrix.description }}
+            org.opencontainers.image.description=Ollama fork ${{ env.BONSAI == 'ON' && 'with Prism Bonsai tensor types; ' || '' }}${{ matrix.description }}
       - name: Preserve ordinary Spark2.5 on Maxwell with isolated libraries
         id: compat
-        if: matrix.variant == 'cuda12-maxwell' && env.BONSAI == 'ON'
+        # Only needed for the old Prism source-tree swap, which broke ordinary models. The patch series keeps
+        # one native backend for all models, so this overlay is opt-in (repo variable OLLAMA_SPARK_COMPAT=ON).
+        if: matrix.variant == 'cuda12-maxwell' && env.BONSAI == 'ON' && vars.OLLAMA_SPARK_COMPAT == 'ON'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -269,9 +303,52 @@ jobs:
         run: |
           set -euo pipefail
           REF=$(cat "digests/$VARIANT.txt")
+          ALIAS_TAGS=""
+          # cuda13-ampere was called cuda13-rtx until 0.40.21: keep the old names as aliases
+          if [ "$VARIANT" = cuda13-ampere ]; then
+            ALIAS_TAGS="--tag $IMAGE:cuda13-rtx-$VERSION --tag $IMAGE:cuda13-rtx-latest --tag $IMAGE:bonsai-cuda13-rtx-v$VERSION --tag $IMAGE:bonsai-cuda13-rtx-latest"
+          fi
           docker buildx imagetools create \
             --tag "$IMAGE:$VARIANT-$VERSION" --tag "$IMAGE:$VARIANT-latest" \
-            --tag "$IMAGE:bonsai-$VARIANT-v$VERSION" --tag "$IMAGE:bonsai-$VARIANT-latest" "$REF"
+            --tag "$IMAGE:bonsai-$VARIANT-v$VERSION" --tag "$IMAGE:bonsai-$VARIANT-latest" $ALIAS_TAGS "$REF"
+
+  # Manual dispatch with retag_version: gives already built and validated digests the official version tags
+  # (`<variant>-<version>`, `bonsai-<variant>-v<version>`), without a build and without moving the `*-latest` tags.
+  retag:
+    if: github.event_name == 'workflow_dispatch' && inputs.retag_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the validated digests
+        env:
+          VERSION: ${{ inputs.retag_version }}
+          D12: ${{ inputs.retag_cuda12_maxwell_digest }}
+          D13: ${{ inputs.retag_cuda13_ampere_digest }}
+          LATEST: ${{ inputs.retag_latest }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad version" >&2; exit 1;; esac
+          for d in "$D12" "$D13"; do case "$d" in sha256:[0-9a-f]*) ;; *) echo "bad digest" >&2; exit 1;; esac; done
+          for pair in "cuda12-maxwell:$D12" "cuda13-ampere:$D13"; do
+            VARIANT=${pair%%:*}; DIGEST=${pair#*:}
+            docker buildx imagetools inspect "$IMAGE@$DIGEST" >/dev/null
+            TAGS=(--tag "$IMAGE:$VARIANT-$VERSION" --tag "$IMAGE:bonsai-$VARIANT-v$VERSION")
+            if [ "$LATEST" = true ]; then TAGS+=(--tag "$IMAGE:$VARIANT-latest" --tag "$IMAGE:bonsai-$VARIANT-latest"); fi
+            # cuda13-ampere was called cuda13-rtx until 0.40.21: keep the old names as aliases so deployed compose files keep pulling
+            if [ "$VARIANT" = cuda13-ampere ]; then
+              TAGS+=(--tag "$IMAGE:cuda13-rtx-$VERSION" --tag "$IMAGE:bonsai-cuda13-rtx-v$VERSION")
+              if [ "$LATEST" = true ]; then TAGS+=(--tag "$IMAGE:cuda13-rtx-latest" --tag "$IMAGE:bonsai-cuda13-rtx-latest"); fi
+            fi
+            docker buildx imagetools create "${TAGS[@]}" "$IMAGE@$DIGEST"
+          done
 
   record-version:
     needs: [prepare, promote]

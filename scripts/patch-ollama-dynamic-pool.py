@@ -90,6 +90,16 @@ func _writeLayoutKey(modelPath, cudaVis string) {
 	_ = os.WriteFile("/tmp/ollama-layout-key", []byte(key+"\\n"), 0644)
 }
 
+// envExplicitOr returns the value the operator set on purpose (the entrypoint copies it to <NAME>_EXPLICIT before gpu-detect
+// fills in its defaults) and only otherwise the pool default, so an explicit OLLAMA_KV_CACHE_TYPE / OLLAMA_FLASH_ATTENTION is
+// never overridden per model load (stock Ollama honours them).
+func envExplicitOr(name, def string) string {
+	if v := os.Getenv(name + "_EXPLICIT"); v != "" {
+		return v
+	}
+	return def
+}
+
 // selectGPUPool dynamically restricts CUDA_VISIBLE_DEVICES to the fast GPU pool
 // (OLLAMA_FAST_GPU_DEVICES) when the model file fits within the fast pool capacity.
 // This enables Flash Attention on the fast-only pool while still allowing large
@@ -171,10 +181,10 @@ func selectGPUPool(launch *llamaServerLaunchConfig) {
 		// Clear full-pool batch cap (FA makes compute buffers tiny, no cap needed).
 		os.Setenv("OLLAMA_MAX_BATCH_SIZE", "")
 		// Explicitly enable FA: fast GPUs all support FA (CC >= 7.5)
-		os.Setenv("OLLAMA_FLASH_ATTENTION", "true")
+		os.Setenv("OLLAMA_FLASH_ATTENTION", envExplicitOr("OLLAMA_FLASH_ATTENTION", "true"))
 		// H2: q4_0 KV cache for fast pool — FA=ON (MMA kernel) supports quantised KV,
 		// 4× smaller than f16 → enables np=2 with generous headroom on RTX.
-		os.Setenv("OLLAMA_KV_CACHE_TYPE", "q4_0")
+		os.Setenv("OLLAMA_KV_CACHE_TYPE", envExplicitOr("OLLAMA_KV_CACHE_TYPE", "q4_0"))
 		// Reset overhead scale for fast pool.
 		// The auto-optimizer calibrates OLLAMA_LAYER_OVERHEAD_SCALE for the full pool
 		// (FA=ON but with Tesla TILE kernels + f16 KV = larger buffers). For the fast
@@ -229,9 +239,9 @@ func selectGPUPool(launch *llamaServerLaunchConfig) {
 		os.Setenv("OLLAMA_GPU_TIER_THRESHOLD", "0")
 		// FA=ON: TILE kernel available on all architectures ≥ CC 5.0.
 		// RTX uses MMA FA (fast), Tesla/GTX use TILE FA (slower but tiny compute buffer).
-		os.Setenv("OLLAMA_FLASH_ATTENTION", "true")
+		os.Setenv("OLLAMA_FLASH_ATTENTION", envExplicitOr("OLLAMA_FLASH_ATTENTION", "true"))
 		// H2: f16 KV for full pool — TILE-kernel on Tesla has constraints with q4_0.
-		os.Setenv("OLLAMA_KV_CACHE_TYPE", "f16")
+		os.Setenv("OLLAMA_KV_CACHE_TYPE", envExplicitOr("OLLAMA_KV_CACHE_TYPE", "f16"))
 		// H3: split-mode controlled by OLLAMA_SPLIT_MODE env var (default: not set = layer).
 		// 'row' = tensor parallelism — beneficial for hybrid/recurrent models (qwen3.6-40b-neo)
 		//         but causes CUDA errors with MoE models (llama4:scout) and is NOT set automatically.

@@ -48,6 +48,8 @@ FROM nvidia/cuda:${CUDA12_VERSION}-devel-ubuntu22.04 AS builder
 
 ARG OLLAMA_VERSION=v0.40.0
 ARG BONSAI=OFF
+# Bisection only: apply the Bonsai layers 001..N (default all)
+ARG BONSAI_MAX_LAYER=999
 ARG CUDA_ARCHITECTURES="50-real;52-real;60-real;61-real;70-real;75-real;80-real;86-real;89-real;90-real"
 ARG JOBS=8
 ARG CMAKE_VERSION=3.31.7
@@ -79,16 +81,21 @@ COPY scripts/patch-llama-jinja-tojson.py  /tmp/patch-llama-jinja-tojson.py
 COPY scripts/patch-llama-fit-nextn.py     /tmp/patch-llama-fit-nextn.py
 COPY scripts/patch-llama-pipeline-parallel.py /tmp/patch-llama-pipeline-parallel.py
 COPY scripts/patch-llama-vmm-peer-access.py /tmp/patch-llama-vmm-peer-access.py
+COPY scripts/patch-llama-nccl-config.py /tmp/patch-llama-nccl-config.py
 COPY scripts/patch-llama-kolibri1.py /tmp/scripts/patch-llama-kolibri1.py
 COPY patches/kolibri1/kolibri1-llama.cpp.patch /tmp/patches/kolibri1/kolibri1-llama.cpp.patch
+COPY scripts/patch-llama-jev-decision.py /tmp/scripts/patch-llama-jev-decision.py
 COPY scripts/patch-llama-input-gpu.py    /tmp/patch-llama-input-gpu.py
 COPY scripts/patch-ollama-fa.py           /tmp/patch-ollama-fa.py
 COPY scripts/patch-ollama-dynamic-pool.py /tmp/patch-ollama-dynamic-pool.py
 COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
+COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
 COPY scripts/patch-ollama-discovery.py    /tmp/patch-ollama-discovery.py
 COPY scripts/patch-ollama-mtp-default.py  /tmp/patch-ollama-mtp-default.py
+COPY scripts/patch-ollama-rpc.py          /tmp/patch-ollama-rpc.py
+COPY scripts/rpc-seed-cache.cpp           /tmp/rpc-seed-cache.cpp
 COPY scripts/patch-llama-cuda-graphs-legacy.py /tmp/patch-llama-cuda-graphs-legacy.py
-COPY scripts/prepare-bonsai.py           /tmp/prepare-bonsai.py
+COPY scripts/patch-llama-bonsai.py /tmp/patch-llama-bonsai.py
 COPY patches/bonsai                     /tmp/bonsai-patches
 
 WORKDIR /src
@@ -108,7 +115,7 @@ ENV PATH="/usr/local/go/bin:/usr/local/cuda/bin:$PATH"
 # Each selected Ollama release must apply the compatibility patches and pass
 # the GGUF regression suite; native build and hardware validation follow.
 RUN case "${BONSAI}" in \
-      ON) python3 /tmp/prepare-bonsai.py /src --patches /tmp/bonsai-patches --cuda-version 12 \
+      ON) git -C /src apply /tmp/bonsai-patches/ollama-gguf.patch \
           && go test ./fs/gguf ;; \
       OFF) ;; \
       *) echo 'BONSAI must be ON or OFF' >&2; exit 1 ;; \
@@ -129,11 +136,12 @@ RUN case "${BONSAI}" in \
 # as patch-llama-tier-fitting.py), applied to Ollama's normally-fetched
 # llama.cpp copy, not by swapping the source tree wholesale.
 
+# GGML_RPC=ON builds the llama.cpp RPC backend (libggml-rpc.so) and the rpc-server tool:
+# a head instance with OLLAMA_RPC_SERVERS adds the GPUs of other hosts to its pool
+# (docs/RPC-POOL.md). Without that variable no RPC device is registered.
 # Step 1: cmake configure — fetches llama.cpp via FetchContent to _deps/llama_cpp-src/
 # Separated from build so patches can be applied in between.
-RUN if [ "${BONSAI}" = ON ]; then \
-      set -- -DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=/src/build/llama-server-cuda_v12/_deps/llama_cpp-src; \
-    else set --; fi \
+RUN set -- \
     && cmake -S llama/server \
           --preset llama_cuda_v12_linux \
           "$@" \
@@ -141,6 +149,7 @@ RUN if [ "${BONSAI}" = ON ]; then \
           -DGGML_CUDA_FA=${GGML_CUDA_FA} \
           -DGGML_CUDA_PEER_MAX_BATCH_SIZE=512 \
           -DGGML_CPU_ALL_VARIANTS=ON \
+          -DGGML_RPC=ON \
     && echo "fit.cpp partial-fill patch applied via patch-llama-tier-fitting.py (no fork clone needed)"
 
 # Step 2: apply this fork's Python patches to the fetched llama.cpp source.
@@ -161,6 +170,9 @@ RUN if [ "${BONSAI}" = ON ]; then \
 # vision-capable models. A CLIP-margin patch was tried here first and
 # reverted — it was redundant with (and briefly stacked on top of) the
 # upstream mechanism above, which was already correct.
+# Bonsai (BONSAI=ON): Prism PQ2_0/PTQ1_0 tensor types as a patch series on Ollama's own llama.cpp.
+# Runs first so that its context is the pristine tree plus Ollama's compat hooks.
+RUN if [ "${BONSAI}" = ON ]; then python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/bonsai-patches/llama --max-layer "${BONSAI_MAX_LAYER}"; fi
 RUN python3 /tmp/patch-llama-tier-fitting.py /src
 # Gap 4: count the nextn slot in the fit even with MTP off (else trunk layer 0 lands on the CPU)
 RUN python3 /tmp/patch-llama-fit-nextn.py /src
@@ -168,8 +180,11 @@ RUN python3 /tmp/patch-llama-fit-nextn.py /src
 RUN python3 /tmp/patch-llama-pipeline-parallel.py /src
 # NCCL builds force VMM peer access; CUDA allows 8 peers per mapping, so 9+ GPUs abort: limit the forcing to <= 8 devices
 RUN python3 /tmp/patch-llama-vmm-peer-access.py /src
+RUN python3 /tmp/patch-llama-nccl-config.py /src
 # kolibri1 architecture (Aleph Alpha Kolibri-1, 78B MoE), runtime part of the patch published with Hob-forge/Kolibri-1-GGUF
 RUN python3 /tmp/scripts/patch-llama-kolibri1.py /src
+# jev decision type (autotrust/JEV, Atlas3D/JEV-27B-VL-GGUF) for the /v1/systemone server: <arch>.decision.type = jev
+RUN python3 /tmp/scripts/patch-llama-jev-decision.py /src
 # Input layer (token embedding) in VRAM instead of host memory; opt out with LLAMA_INPUT_LAYER_GPU=0
 RUN python3 /tmp/patch-llama-input-gpu.py /src
 RUN python3 /tmp/patch-llama-jinja-tojson.py /src
@@ -199,7 +214,23 @@ RUN mkdir -p /runtime \
     && find /src/build/llama-server-cuda_v12/bin -maxdepth 1 \( -type f -o -type l \) \
        -exec cp -P {} /runtime/ \; \
     && find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnccl.so*' -exec cp -P {} /runtime/cuda_v12/ \; 2>/dev/null || true \
+    # one CUDA backend only: the copy next to the base libraries made the GPU register twice, put the multimodal projector worst case
+    # into the fit target (1261 instead of 24 MiB) and left a layer on the CPU of an 8 GiB card (stock offloads all)
+    && rm -f /runtime/libggml-cuda.so \
     && ls -lh /runtime/ /runtime/cuda_v12/
+
+# Cross-host pool: both RPC parts must be in the image, and rpc-seed-cache (fills the
+# rpc-server tensor cache from a local GGUF) is built against the GGUF reader of the
+# same llama.cpp revision. Separate RUN: the collection step above ends in "|| true".
+# llama.cpp b11351 names the binary ggml-rpc-server; the link keeps the documented path
+# /usr/lib/ollama/rpc-server stable.
+RUN test -x /runtime/ggml-rpc-server && test -e /runtime/libggml-rpc.so \
+    && ln -s ggml-rpc-server /runtime/rpc-server \
+    && g++ -O2 -std=c++17 -pthread \
+         -I /src/build/llama-server-cuda_v12/_deps/llama_cpp-src/ggml/include \
+         /tmp/rpc-seed-cache.cpp -o /runtime/rpc-seed-cache \
+         "$(find /runtime -maxdepth 1 -name 'libggml-base.so*' | sort | head -n 1)" -Wl,-rpath,'$ORIGIN' \
+    && LD_LIBRARY_PATH=/runtime /runtime/rpc-seed-cache --help
 
 # Go patches — applied before go build:
 # 1. Tier-aware FA: enable FA when model uses only fast GPUs (CC >= 7.0)
@@ -212,15 +243,19 @@ RUN python3 /tmp/patch-ollama-dynamic-pool.py /src
 #    Reduces prefill compute buffer (batch × ctx × heads × 4 bytes) so Tesla
 #    GPUs can participate in multi-GPU inference without OOM.
 RUN python3 /tmp/patch-ollama-batch.py /src
+RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 # 4. Discovery: resolve CC by CUDA index and skip devices whose CC cannot be verified
 #    against the compiled architectures (no more blind load -> "no kernel image").
 RUN python3 /tmp/patch-ollama-discovery.py /src
 # 5. MTP default: OLLAMA_DRAFT_NUM_PREDICT as server-wide draft_num_predict default,
 #    so pool-style containers without the proxy are protected from the Maxwell MTP crash.
 RUN python3 /tmp/patch-ollama-mtp-default.py /src
+# 6. Cross-host pool: OLLAMA_RPC_SERVERS=host:port,... adds --rpc to the model launch and
+#    bypasses the pool logic that counts local CUDA devices only. Needs selectGPUPool (2.).
+RUN python3 /tmp/patch-ollama-rpc.py /src
 
 RUN if [ "${BONSAI}" = ON ]; then \
-      cp BONSAI_SOURCE.json /runtime/BONSAI_SOURCE.json \
+      cp /tmp/bonsai-patches/PROVENANCE.json /runtime/BONSAI_PROVENANCE.json \
       && cp /tmp/bonsai-patches/legacy_gpu_test.go /src/llm/legacy_gpu_test.go \
       && go test ./llm -run 'TestAppendBatchArgs|TestLegacyBatchCap'; \
     fi

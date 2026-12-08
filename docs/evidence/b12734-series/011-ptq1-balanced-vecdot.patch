@@ -1,0 +1,66 @@
+diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
+index c6c21e4c2..f09e0a522 100644
+--- a/ggml/src/ggml-cuda/vecdotq.cuh
++++ b/ggml/src/ggml-cuda/vecdotq.cuh
+@@ -875,27 +875,41 @@ static __device__ __forceinline__ float vec_dot_ptq1_0_q8_1(
+         }
+     }
+ 
+-    if (g < 2) {
+-        const uint32_t packed = ((const uint32_t *) (bq->qs + 16))[g];
+-        uint32_t v_lo = __byte_perm(packed, 0, 0x4140);
+-        uint32_t v_hi = __byte_perm(packed, 0, 0x4342);
+-#pragma unroll
+-        for (int t = 0; t < 5; ++t) {
+-            const int q  = ptq1_0_next4(v_lo, v_hi);
+-            const int sb = (80 + 8*t) >> 5;             // 2, 2, 3, 3, 3
+-            const int w  = (((80 + 8*t) & 31) >> 2) + g;
+-            const int u  = get_int_b4(bq8_1[sb].qs, w);
+-            sumi[sb]     = ggml_cuda_dp4a(q, u, sumi[sb]);
++    {
++        // Balanced tail: every lane takes 3 of the 5+5 region-2 steps and 2 of the 4+4 qh steps, without a branch.
++        // The base-3 state after s steps is (v * 3^s) mod 256, so a lane that starts at step 3 (or 2 for qh) only
++        // multiplies by a constant first. Integer sums are exact, only the order of the final float terms differs.
++        const int gg   = g & 1;
++        const int half = g >> 1;
++        {
++            const uint32_t packed = ((const uint32_t *) (bq->qs + 16))[gg];
++            const uint32_t mult   = half ? 27u : 1u;
++            uint32_t v_lo = (__byte_perm(packed, 0, 0x4140) * mult) & 0x00FF00FF;
++            uint32_t v_hi = (__byte_perm(packed, 0, 0x4342) * mult) & 0x00FF00FF;
++            int s2 = 0, s3 = 0;
++#pragma unroll
++            for (int s = 0; s < 3; ++s) {
++                const int t     = 3*half + s;                    // 5 is the dummy step of the second half
++                const int q     = ptq1_0_next4(v_lo, v_hi);
++                const int e     = 80 + 8*t;
++                const int sb    = e >> 5;
++                const int u     = get_int_b4(bq8_1[sb].qs, ((e & 31) >> 2) + gg);
++                const int acc   = ggml_cuda_dp4a(t < 5 ? q : 0, u, 0);
++                s2 += sb == 2 ? acc : 0;
++                s3 += sb == 2 ? 0 : acc;
++            }
++            sumi[2] += s2;
++            sumi[3] += s3;
+         }
+-    } else {
+-        const int i = g - 2;
+-        uint32_t v = bq->qh[i];
+-        const int8_t * y3 = (const int8_t *) bq8_1[3].qs;
+-#pragma unroll
+-        for (int t = 0; t < 4; ++t) {
+-            const uint32_t w = v * 3;
+-            v = w & 0xFF;
+-            sumi[3] += ((int) (w >> 8) - 1) * y3[24 + 2*t + i];
++        {
++            uint32_t v = (bq->qh[gg] * (half ? 9u : 1u)) & 0xFF;
++            const int8_t * y3 = (const int8_t *) bq8_1[3].qs;
++#pragma unroll
++            for (int s = 0; s < 2; ++s) {
++                const uint32_t w = v * 3;
++                v = w & 0xFF;
++                sumi[3] += ((int) (w >> 8) - 1) * y3[24 + 2*(2*half + s) + gg];
++            }
+         }
+     }
+ 

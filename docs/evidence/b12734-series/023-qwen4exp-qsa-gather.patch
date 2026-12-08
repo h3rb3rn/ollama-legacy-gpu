@@ -1,0 +1,100 @@
+diff --git a/src/models/models.h b/src/models/models.h
+index d61469120..e84481559 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3032,6 +3032,11 @@ struct llama_model_qwen4exp : public llama_model_base {
+         // the QSA layers share one set of k-pool inputs, see llama_memory_hybrid_idx
+         llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
+ 
++        // [maxwell-opt 023] QSA decode gather (LLAMA_QSA_GATHER=1): the selected cell indices [n_pad] and the additive f16 mask [n_pad, 1]
++        // of the current layer; set by build_qsa_sel, consumed (and reset) by build_attn_qsa
++        ggml_tensor * qsa_g_idx  = nullptr;
++        ggml_tensor * qsa_g_mask = nullptr;
++
+         // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
+         ggml_tensor * build_qsa_sel(
+   const llama_memory_hybrid_idx_context * mctx_hyb,
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index f77e6f509..bfc52d6d7 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "models.h"
+ #include "llama-impl.h"
+ #include "llama-memory-hybrid-idx.h"
+@@ -881,6 +882,45 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     // flash attention requires an f16 mask
+     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+ 
++    // [maxwell-opt 023] decode: gather the ~top_k selected K/V cells instead of attending to the whole cache under a -inf mask.
++    // The dense masked path reads every cell (vec kernel on quantized KV, any Maxwell/Pascal kernel); the gathered attention costs
++    // O(top_k) independent of the context. Same cells, same softmax (dead slots are masked), different summation order only.
++    {
++        static const bool qsa_gather = [] { const char * e = getenv("LLAMA_QSA_GATHER"); return e != nullptr && atoi(e) != 0; }();
++        if (qsa_gather && cparams.flash_attn && n_tokens == 1) {
++            const int64_t n_sel_raw = kpool*n_top_pool + (kpool - 1);
++            GGML_ASSERT(n_sel_raw == (int64_t) inp_kpool->n_sel);
++
++            ggml_tensor * pick_cells = ggml_get_rows(ctx0, inp_kpool->pool_idxs, ggml_reshape_1d(ctx0, top_k, n_top_pool)); // [kpool, n_top_pool]
++            pick_cells = ggml_reshape_1d(ctx0, pick_cells, kpool*n_top_pool);
++            ggml_tensor * tail = ggml_reshape_1d(ctx0, inp_kpool->tail_idxs, kpool - 1);
++
++            // a picked pool is live when visible (rectified sum >= 0; invisible = -inf), a tail cell when it is not the n_kv sentinel
++            ggml_tensor * top_score = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k); // [1, n_top_pool, 1]
++            ggml_tensor * live_pool = ggml_clamp(ctx0, ggml_scale_bias(ctx0, top_score, 1.0f, 1.0f), 0.0f, 1.0f);
++            live_pool = ggml_reshape_1d(ctx0, ggml_repeat_4d(ctx0, live_pool, kpool, n_top_pool, 1, 1), kpool*n_top_pool);
++            ggml_tensor * tail_f    = ggml_cast(ctx0, tail, GGML_TYPE_F32);
++            ggml_tensor * live_tail = ggml_clamp(ctx0, ggml_scale_bias(ctx0, tail_f, -1.0f, (float) inp_kpool->n_kv), 0.0f, 1.0f);
++
++            ggml_tensor * live  = ggml_concat(ctx0, live_pool, live_tail, 0);
++            ggml_tensor * idx_f = ggml_concat(ctx0, ggml_cast(ctx0, pick_cells, GGML_TYPE_F32), tail_f, 0);
++
++            // the FA kernels want a multiple of 256 cells: pad with dead slots
++            const int64_t n_pad = GGML_PAD(n_sel_raw, 256);
++            if (n_pad > n_sel_raw) {
++                ggml_tensor * zeros = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_pad - n_sel_raw), 0.0f);
++                live  = ggml_concat(ctx0, live,  zeros, 0);
++                idx_f = ggml_concat(ctx0, idx_f, zeros, 0);
++            }
++
++            // dead slots read cell 0 and are masked
++            qsa_g_idx  = ggml_cast(ctx0, ggml_mul(ctx0, idx_f, live), GGML_TYPE_I32);
++            qsa_g_mask = ggml_reshape_2d(ctx0, ggml_cast(ctx0, ggml_scale_bias(ctx0, live, 65000.0f, -65000.0f), GGML_TYPE_F16), n_pad, 1);
++            cb(qsa_g_mask, "indexer_gather_mask", il);
++            return qsa_g_mask;
++        }
++    }
++
+     // keep the cells of the live picked pools and the tail, -inf elsewhere
+     // all retained cells are in the token's sequence, so the kq_mask is not needed
+     if (cparams.fused_top_k_mask) {
+@@ -990,6 +1030,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+ 
++    if (qsa_g_idx != nullptr) {
++        // [maxwell-opt 023] gather the selected cells (rows of the cache views) and attend over them only
++        GGML_ASSERT(k->ne[3] == 1 && v->nb[1] <= v->nb[2]);
++        const int64_t n_pad = qsa_g_idx->ne[0];
++        ggml_tensor * k2 = ggml_view_2d(ctx0, k, k->ne[0]*k->ne[1], k->ne[2], k->nb[2], 0);
++        ggml_tensor * v2 = ggml_view_2d(ctx0, v, v->ne[0]*v->ne[1], v->ne[2], v->nb[2], 0);
++        ggml_tensor * kg = ggml_reshape_4d(ctx0, ggml_cast(ctx0, ggml_get_rows(ctx0, k2, qsa_g_idx), GGML_TYPE_F16), k->ne[0], k->ne[1], n_pad, 1);
++        ggml_tensor * vg = ggml_reshape_4d(ctx0, ggml_cast(ctx0, ggml_get_rows(ctx0, v2, qsa_g_idx), GGML_TYPE_F16), v->ne[0], v->ne[1], n_pad, 1);
++        cb(kg, "k_gather", il);
++        cb(vg, "v_gather", il);
++        ggml_tensor * mask = qsa_g_mask;
++        qsa_g_idx  = nullptr;
++        qsa_g_mask = nullptr;
++
++        ggml_tensor * cur = build_attn_mha(q, kg, vg, nullptr, mask, nullptr, nullptr, nullptr, 0, kq_scale, il);
++        cb(cur, "kqv_out", il);
++        if (inp->self_v_rot[il]) {
++            cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
++        }
++        return cur;
++    }
++
+     // the selection replaces the kq_mask: split it into the streams of the K view
+     const int64_t n_stream = k->ne[3];
+     GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);

@@ -1,0 +1,24 @@
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 3c9a26a5b..ae55b197c 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -491,6 +491,10 @@ static constexpr __device__ int get_mmvq_mmid_max_batch_for_device() {
+ 
+ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_dst, mmvq_parameter_table_id table_id, bool small_k = false, bool halve_iters = false) {
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_PASCAL_DP4A) {
++        // [bonsai] PTQ1_0: four lanes share a 128-block, so 8 blocks per warp iteration; one warp keeps every lane busy for K = 1024*n
++        if (type == GGML_TYPE_PTQ1_0 && ncols_dst == 1) {
++            return 1;
++        }
+         // Pascal cc 6.1/6.2 decode is bandwidth-bound on small SMs: 2 warps beat 4 for single-token.
+         if (table_id == MMVQ_PARAMETERS_PASCAL_DP4A && ncols_dst == 1) {
+             return 2;
+@@ -591,6 +595,8 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
+     if (table_id == MMVQ_PARAMETERS_TURING) {
+         if (ncols_dst == 1) {
+             switch (type) {
++                case GGML_TYPE_PTQ1_0:
++                    return 1;
+                 case GGML_TYPE_Q2_K:
+                 case GGML_TYPE_Q3_K:
+                 case GGML_TYPE_Q4_K:

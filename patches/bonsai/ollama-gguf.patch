@@ -1,69 +1,179 @@
---- a/fs/gguf/tensor.go
-+++ b/fs/gguf/tensor.go
-@@ -151,6 +151,10 @@
- 	TensorTypeMXFP4
- 	TensorTypeNVFP4
- 	TensorTypeQ1_0
+diff --git a/fs/gguf/bonsai_test.go b/fs/gguf/bonsai_test.go
+new file mode 100644
+index 0000000..5fdf7e3
+--- /dev/null
++++ b/fs/gguf/bonsai_test.go
+@@ -0,0 +1,83 @@
++package gguf
 +
-+	// Prism-private tensor IDs; these differ from general.file_type.
-+	TensorTypePQ2_0 TensorType = 142
-+	TensorTypePTQ1_0 TensorType = 143
- )
- 
- func (tt TensorType) NumBytes() float64 {
-@@ -221,6 +225,10 @@
- 		return 1 + tt.blockSize()/2
- 	case TensorTypeNVFP4:
- 		return 4 + tt.blockSize()/2
-+	case TensorTypePQ2_0:
-+		return 34
-+	case TensorTypePTQ1_0:
-+		return 28
- 	case TensorTypeQ1_0:
- 		return 2 + tt.blockSize()/8
- 	default:
-@@ -241,7 +249,7 @@
- 		return 1
- 	case TensorTypeNVFP4:
- 		return 64
--	case TensorTypeQ1_0:
-+	case TensorTypeQ1_0, TensorTypePQ2_0, TensorTypePTQ1_0:
- 		return 128
- 	case TensorTypeQ4_0,
- 		TensorTypeQ4_1,
-@@ -341,6 +349,10 @@
- 		return "mxfp4"
- 	case TensorTypeNVFP4:
- 		return "nvfp4"
-+	case TensorTypePQ2_0:
-+		return "pq2_0"
-+	case TensorTypePTQ1_0:
-+		return "ptq1_0"
- 	case TensorTypeQ1_0:
- 		return "q1_0"
- 	default:
++import (
++	"bytes"
++	"io"
++	"testing"
++)
++
++// Read real on-disk type IDs, rather than constructing only Go enum values.
++// This covers the old bug where private types had zero size and tensor data
++// boundaries were calculated incorrectly during an Ollama import.
++func TestBonsaiGGUFImport(t *testing.T) {
++	for _, tt := range []struct {
++		name       string
++		kind       uint32
++		fileType   uint32
++		blockBytes int
++	}{
++		{"PQ2_0", 142, 141, 34},
++		{"PQ2_0", 142, 142, 34},
++		{"PTQ1_0", 143, 143, 28},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			var b bytes.Buffer
++			writeInternalRaw(t, &b, []byte("GGUF"))
++			writeInternalRaw(t, &b, uint32(3))
++			writeInternalRaw(t, &b, uint64(1))
++			writeInternalRaw(t, &b, uint64(2))
++			writeInternalString(t, &b, "general.file_type")
++			writeInternalRaw(t, &b, typeUint32)
++			writeInternalRaw(t, &b, tt.fileType)
++			writeInternalString(t, &b, "prism.hadamard.block_size")
++			writeInternalRaw(t, &b, typeUint32)
++			writeInternalRaw(t, &b, uint32(1024))
++			writeInternalString(t, &b, "output.weight")
++			writeInternalRaw(t, &b, uint32(2))
++			writeInternalRaw(t, &b, uint64(128))
++			writeInternalRaw(t, &b, uint64(2))
++			writeInternalRaw(t, &b, tt.kind)
++			writeInternalRaw(t, &b, uint64(0))
++			for b.Len()%32 != 0 {
++				b.WriteByte(0)
++			}
++			payload := bytes.Repeat([]byte{0x55}, 2*tt.blockBytes)
++			b.Write(payload)
++			path := writeTempFile(t, b.Bytes())
++			f, err := Open(path)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer f.Close()
++			info, reader, err := f.TensorReader("output.weight")
++			if err != nil {
++				t.Fatal(err)
++			}
++			if info.NumBytes() != int64(len(payload)) {
++				t.Fatalf("size = %d", info.NumBytes())
++			}
++			got, err := io.ReadAll(reader)
++			if err != nil || !bytes.Equal(got, payload) {
++				t.Fatalf("payload mismatch: %v", err)
++			}
++			metadata, err := ReadFileMetadata(path, -1)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if n, ok := metadata.ExactKeyValue("prism.hadamard.block_size").UintOK(); !ok || n != 1024 {
++				t.Fatalf("rotation metadata lost: %d, %v", n, ok)
++			}
++			if FileType(tt.fileType).String() != tt.name {
++				t.Fatal("incorrect file type name")
++			}
++		})
++	}
++}
++
++func TestBonsaiRejectsIncompleteQuantizationBlock(t *testing.T) {
++	for _, kind := range []TensorType{142, 143} {
++		if (TensorInfo{Name: "invalid", Type: kind, Shape: []uint64{127, 2}}).Valid() {
++			t.Fatal("accepted a row that cannot contain complete Bonsai quantization blocks")
++		}
++	}
++}
+diff --git a/fs/gguf/file_type.go b/fs/gguf/file_type.go
+index a372c36..3540aa0 100644
 --- a/fs/gguf/file_type.go
 +++ b/fs/gguf/file_type.go
-@@ -45,6 +45,11 @@
- 	fileTypeMXFP4MOE
- 	fileTypeNVFP4
+@@ -47,6 +47,12 @@ const (
  	fileTypeQ1_0
-+
-+	// Published Prism GGUF file types, including the earlier PQ2_0 alias.
-+	FileTypePQ2_0 FileType = 141
-+	fileTypePQ2_0Legacy FileType = 142
-+	FileTypePTQ1_0 FileType = 143
+ 	fileTypeQ2_0
  
++	// Published Prism GGUF file types, including the earlier PQ2_0 alias.
++	FileTypePQ2_0       FileType = 141
++	fileTypePQ2_0Legacy FileType = 142
++	FileTypePTQ1_0      FileType = 143
++	fileTypePQ1_0       FileType = 144
++
  	FileTypeUnknown FileType = 1024
  )
-@@ -119,6 +124,10 @@
- 		return "MXFP4_MOE"
- 	case fileTypeNVFP4:
+ 
+@@ -122,6 +128,12 @@ func (t FileType) String() string {
  		return "NVFP4"
+ 	case fileTypeQ1_0:
+ 		return "Q1_0"
 +	case FileTypePQ2_0, fileTypePQ2_0Legacy:
 +		return "PQ2_0"
 +	case FileTypePTQ1_0:
 +		return "PTQ1_0"
- 	case fileTypeQ1_0:
- 		return "Q1_0"
++	case fileTypePQ1_0:
++		return "PQ1_0"
+ 	case fileTypeQ2_0:
+ 		return "Q2_0"
  	default:
+diff --git a/fs/gguf/tensor.go b/fs/gguf/tensor.go
+index 51fae46..65ae104 100644
+--- a/fs/gguf/tensor.go
++++ b/fs/gguf/tensor.go
+@@ -152,6 +152,12 @@ const (
+ 	TensorTypeNVFP4
+ 	TensorTypeQ1_0
+ 	TensorTypeQ2_0
++
++	// Prism-private tensor IDs; these differ from general.file_type.
++	TensorTypePQ2_0  TensorType = 142
++	TensorTypePTQ1_0 TensorType = 143
++	TensorTypePQ1_0  TensorType = 144
++	TensorTypePQ2_0M TensorType = 145
+ )
+ 
+ func (tt TensorType) NumBytes() float64 {
+@@ -224,8 +230,14 @@ func (tt TensorType) typeSize() int64 {
+ 		return 4 + tt.blockSize()/2
+ 	case TensorTypeQ1_0:
+ 		return 2 + tt.blockSize()/8
+-	case TensorTypeQ2_0:
++	case TensorTypeQ2_0, TensorTypePQ2_0:
+ 		return 2 + tt.blockSize()/4
++	case TensorTypePTQ1_0:
++		return 28
++	case TensorTypePQ1_0:
++		return 2 + tt.blockSize()/8
++	case TensorTypePQ2_0M:
++		return 4 + tt.blockSize()/4
+ 	default:
+ 		return 0
+ 	}
+@@ -242,9 +254,9 @@ func (tt TensorType) blockSize() int64 {
+ 		TensorTypeF64,
+ 		TensorTypeBF16:
+ 		return 1
+-	case TensorTypeNVFP4, TensorTypeQ2_0:
++	case TensorTypeNVFP4, TensorTypeQ2_0, TensorTypePQ1_0:
+ 		return 64
+-	case TensorTypeQ1_0:
++	case TensorTypeQ1_0, TensorTypePQ2_0, TensorTypePTQ1_0, TensorTypePQ2_0M:
+ 		return 128
+ 	case TensorTypeQ4_0,
+ 		TensorTypeQ4_1,
+@@ -348,6 +360,14 @@ func (tt TensorType) String() string {
+ 		return "q1_0"
+ 	case TensorTypeQ2_0:
+ 		return "q2_0"
++	case TensorTypePQ2_0:
++		return "pq2_0"
++	case TensorTypePTQ1_0:
++		return "ptq1_0"
++	case TensorTypePQ1_0:
++		return "pq1_0"
++	case TensorTypePQ2_0M:
++		return "pq2_0m"
+ 	default:
+ 		return "unknown"
+ 	}

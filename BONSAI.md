@@ -10,6 +10,13 @@ The published PQ2_0 model has passed Q8/Q4 tests on four Tesla M10 GPUs and
 Q4 tests on two Tesla M60 GPUs. M10 production now uses the qualified Q8
 configuration. See the production reports below for measured limits.
 
+## Patch layers (Ollama v0.40.19, llama.cpp b12734)
+
+`patches/bonsai/llama/001`-`021` are applied to the llama.cpp that Ollama fetches; every anchor fails closed. Layers 001-016 add the PQ2_0/PTQ1_0 types, the CPU and CUDA
+kernels and the Maxwell (cc < 6.1) decode and prefill paths; since v0.40.18: `017` PQ2_0 four rows per pass, `018` narrow-row get_rows, `019` wide sampler
+chains on the host, `020` opt-in MoE MMQ prefill on Maxwell (`GGML_CUDA_MMQ_MOE_MAXWELL=1`), `021` scheduler hash set `graph_size*2` (fixes `phi4:14b`).
+Kernel switches: `OLLAMA_MAXWELL_OPT=0` turns the Maxwell paths off, `GGML_CUDA_MWP_GEMM=0` the fused prefill GEMM.
+
 ## Build
 
 From this repository:
@@ -142,7 +149,7 @@ docker exec ollama python3 /usr/local/bin/check-cuda-flash-attn.py
 Build the validated combination with:
 
 ```sh
-docker build -f dockerfiles/Dockerfile.cuda13-rtx \
+docker build -f dockerfiles/Dockerfile.cuda13-ampere \
   --build-arg OLLAMA_VERSION=v0.34.1 --build-arg BONSAI=ON \
   --build-arg 'CUDA_ARCHITECTURES=75-real;86-real' \
   --build-arg GGML_CUDA_FA=ON --build-arg JOBS=4 \

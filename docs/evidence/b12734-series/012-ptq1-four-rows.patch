@@ -1,0 +1,14 @@
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index b68992a00..505c5a318 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -648,6 +648,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
+                 if (small_k) {
+                     return nwarps;
+                 }
++                if (type == GGML_TYPE_PTQ1_0) {
++                    return 4;   // [bonsai] activations (144 B per block) dominate the 28 B of weights: share them between four rows (8 is slower)
++                }
+                 if (table_id == MMVQ_PARAMETERS_GB10) {
+                     return type == GGML_TYPE_IQ2_S || type == GGML_TYPE_IQ3_S ? 2 : 1;
+                 }

@@ -1,0 +1,58 @@
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd984..6b49a7bae 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -1097,3 +1097,25 @@ void common_sampling_add_grammar_triggers(common_params_sampling & sampling, con
+         throw std::runtime_error("Error: no triggers set for lazy grammar!");
+     }
+ }
++
++// [bs-m10] Without an effective top-k (top_k <= 0) the backend chain (top-p / min-p / softmax / dist) sorts or reduces all
++// n_vocab logits on the GPU and copies n_vocab candidates/logits back to the host. On GPUs with few SMs (Tesla M10: 5 SMs
++// per chip) that is slower than sampling on the host even after the get_rows fix (gpt-oss:20b on 4x M10, top_k=0
++// top_p=0.9: 10.2 tok/s host, 9.5 backend). Greedy (argmax) and every chain behind a top-k > 0 stay on the backend
++// (top_k up to 20000 measured, no slowdown). LLAMA_BACKEND_SAMPLING_WIDE=1 keeps full-vocabulary chains on the backend.
++bool common_sampler_backend_sampling_ok(const struct common_params_sampling & params) {
++    static const bool keep_wide = [] {
++        const char * e = getenv("LLAMA_BACKEND_SAMPLING_WIDE");
++        return e != nullptr && atoi(e) == 1;
++    }();
++
++    if (keep_wide || params.mirostat != 0) {
++        return true;
++    }
++
++    const bool greedy = params.n_probs == 0 && !params.samplers.empty() &&
++        ((params.samplers.back() == COMMON_SAMPLER_TYPE_TEMPERATURE && params.temp == 0.0f && params.dynatemp_range == 0.0f) ||
++         (params.samplers.back() == COMMON_SAMPLER_TYPE_TOP_K && params.top_k == 1));
++
++    return greedy || params.top_k > 0;
++}
+diff --git a/common/sampling.h b/common/sampling.h
+index f19bd27c4..f431d0613 100644
+--- a/common/sampling.h
++++ b/common/sampling.h
+@@ -41,6 +41,9 @@ struct common_sampler * common_sampler_init(
+         const struct llama_model * model,
+         struct common_params_sampling & params);
+ 
++// [bs-m10] false if the sampler chain should stay on the host although backend sampling is enabled
++bool common_sampler_backend_sampling_ok(const struct common_params_sampling & params);
++
+ void common_sampler_free(struct common_sampler * gsmpl);
+ 
+ // if is_generated is true, the token is accepted by the sampling chain, the reasoning budget sampler, and the grammar sampler
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index d6be6561b..fe19717d3 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2072,6 +2072,9 @@ private:
+             // TODO: check verify if this actually works with TTS
+             use_backend_sampling &= task.type != SERVER_TASK_TYPE_TTS;
+ 
++            // [bs-m10] full-vocabulary chains (no top-k) are cheaper on the host, see common_sampler_backend_sampling_ok()
++            use_backend_sampling &= common_sampler_backend_sampling_ok(task.params.sampling);
++
+             // TODO: tmp until backend sampling is fully implemented
+             if (use_backend_sampling) {
+                 llama_set_sampler(ctx_tgt, slot.id, common_sampler_get(slot.smpl.get()));

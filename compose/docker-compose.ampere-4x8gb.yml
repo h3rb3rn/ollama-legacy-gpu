@@ -1,0 +1,169 @@
+# docker-compose.ampere-4x8gb.yml — one server with four Ampere GPUs of 8 GB each (e.g. RTX 3060 Ti / 3070 / A2000-class cards).
+#
+# Two mutually exclusive layouts for the SAME four GPUs (Docker Compose profiles):
+#   docker compose --profile pool   up -d    one Ollama over all four GPUs, for qwen3.6:35b (22.6 GB of weights, ~32 GB of VRAM)
+#   docker compose --profile single up -d    four Ollama instances, one GPU each, for Bonsai 2.5 27B PTQ1_0 (5.5 GiB per GPU)
+# (Stop one profile before starting the other: `docker compose --profile pool down`.)
+#
+# Image: the digest below is the production image of the fork (Ollama v0.40.18, llama.cpp b12651, Bonsai layers 001-020, sm_86 code
+# included, KV/FA settings honoured). Pull per tag instead if you prefer:
+#   ghcr.io/h3rb3rn/ollama-legacy:candidate-46846384538-1-cuda12-maxwell-native
+# Host requirements: NVIDIA driver with CUDA 12 support, nvidia-container-toolkit.
+#
+# One-time model setup (the models are NOT in the registry under these names):
+#   qwen3.6:35b      docker compose --profile pool up -d && docker exec ollama-pool ollama pull qwen3.6:35b
+#   Bonsai PTQ1_0    mkdir -p gguf && curl -L -o gguf/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf \
+#                      https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf
+#                    printf 'FROM /gguf/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf\nPARAMETER num_ctx 49152\nPARAMETER temperature 0\n' > gguf/Modelfile.ptq1
+#                    docker compose --profile single up -d && docker exec ollama-bonsai-0 ollama create bonsai-ptq1 -f /gguf/Modelfile.ptq1
+#                    (all four instances share the model store below, so one import is enough)
+#
+# Why these settings (measured on the fork, see docs/AUDIT-AND-RESEARCH-2026-11-30.md):
+#   OLLAMA_KV_CACHE_TYPE=q4_0 + FLASH_ATTENTION=1   KV type does not change the speed, it sets the maximum context
+#                                                    (Bonsai PTQ1_0 on 8 GiB: ~65k tokens at q4_0, 41k at q8_0, 25k at f16)
+#   OLLAMA_SCHED_SPREAD=true (pool only)            spreads the 22.6 GB over all four cards (without it everything lands on one card: OOM)
+#   OLLAMA_NUM_BATCH/LLAMA_ARG_(U)BATCH=512        prefill +78 % on the M10 pool with 512 against 64, no decode loss
+#   OLLAMA_NUM_PARALLEL=1, MAX_LOADED_MODELS=1     one slot per instance; every reload costs 1-2 minutes
+#   OLLAMA_KEEP_ALIVE=24h                           keep the model resident
+#   OLLAMA_AUTO_OPTIMIZE=0 + INTERNAL_PORT/HOST     disables the auto-optimizer proxy (it reloads models); the two other variables are then required
+#   OLLAMA_GPU_AUTODETECT=0 + CUDA_VISIBLE_DEVICES  no automatic pool logic; the entrypoint needs CUDA_VISIBLE_DEVICES in this mode
+#   OLLAMA_DRAFT_NUM_PREDICT=0                      no MTP drafting (no gain measured, output not identical to the non-MTP run)
+#   OLLAMA_NOPRUNE=true                             several instances share one store: never delete "unused" blobs at start
+#   LLAMA_ARG_BACKEND_SAMPLING=1                    sampling on the GPU, no logit copy to the host (+23..66 % on x1 PCIe hosts; on a
+#                                                    full-speed x16 server the gain is smaller, not measured there). Drawback: with a
+#                                                    fixed seed and temperature > 0 the random stream differs from stock and is not
+#                                                    reproducible. Remove the line to keep stock behaviour.
+# Not set on purpose: GGML_CUDA_MMQ_MOE_MAXWELL (only Maxwell; Ampere already uses the quantised matmul path).
+
+x-ollama-common: &ollama-common
+  image: ghcr.io/h3rb3rn/ollama-legacy@sha256:2dd68ffd9228c21408670f094b686ec621127eabbc659bc542034c5de9e9f1e1
+  restart: unless-stopped
+  pull_policy: missing
+  command: [serve]
+  environment: &ollama-env
+    OLLAMA_HOST: 0.0.0.0:11434
+    OLLAMA_INTERNAL_PORT: "11434"
+    OLLAMA_AUTO_OPTIMIZE: "0"
+    OLLAMA_GPU_AUTODETECT: "0"
+    OLLAMA_FLASH_ATTENTION: "1"
+    OLLAMA_KV_CACHE_TYPE: q4_0
+    OLLAMA_NUM_PARALLEL: "1"
+    OLLAMA_MAX_LOADED_MODELS: "1"
+    OLLAMA_KEEP_ALIVE: 24h
+    OLLAMA_LOAD_TIMEOUT: 30m
+    OLLAMA_DRAFT_NUM_PREDICT: "0"
+    OLLAMA_NOPRUNE: "true"
+    OLLAMA_NUM_BATCH: "512"
+    OLLAMA_MAX_BATCH_SIZE: "512"
+    LLAMA_ARG_BATCH: "512"
+    LLAMA_ARG_UBATCH: "512"
+    LLAMA_ARG_BACKEND_SAMPLING: "1"
+    NVIDIA_DRIVER_CAPABILITIES: compute,utility
+  volumes:
+    - ollama-models:/root/.ollama
+    - ./gguf:/gguf:ro
+
+services:
+  # ── Layout A: one instance over four GPUs for qwen3.6:35b ───────────────────────────────────────────────
+  ollama-pool:
+    <<: *ollama-common
+    profiles: [pool]
+    container_name: ollama-pool
+    ports:
+      - "11434:11434"
+    environment:
+      <<: *ollama-env
+      CUDA_VISIBLE_DEVICES: "0,1,2,3"
+      OLLAMA_SCHED_SPREAD: "true"
+      # 22.6 GB of weights + KV in 4 x 8 GB: 131072 tokens is a conservative start (the 36 GB RTX pool of the fork runs 262144 with
+      # 28 GB in use); raise it step by step and watch `nvidia-smi` for headroom of at least 1 GB per card.
+      OLLAMA_CONTEXT_LENGTH: "131072"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["0", "1", "2", "3"]   # or the GPU UUIDs from `nvidia-smi -L`
+
+  # ── Layout B: four single-GPU instances for Bonsai 2.5 27B PTQ1_0 (one per GPU, ports 11441-11444) ─────────
+  ollama-bonsai-0: &bonsai
+    <<: *ollama-common
+    profiles: [single]
+    container_name: ollama-bonsai-0
+    ports:
+      - "11441:11434"
+    environment:
+      <<: *ollama-env
+      CUDA_VISIBLE_DEVICES: "0"
+      OLLAMA_SCHED_SPREAD: "false"
+      OLLAMA_CONTEXT_LENGTH: "49152"       # measured maximum on 8 GiB with q4_0: 65-78k; 49k keeps a safety margin
+      # Optional, not enabled (decision pending): puts only the token embedding on the host, +20 % context (88k at q4_0), decode -1..-2 %,
+      # identical output:   LLAMA_INPUT_LAYER_GPU: "0"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["0"]
+    # Optional, verified on Tesla M60/M10 only: hide the second copy of the CUDA backend library inside the image so that every layer
+    # is offloaded like on stock (the next image no longer contains the copy):
+    # volumes:  (repeat the two volumes above and add)  - /dev/null:/usr/lib/ollama/libggml-cuda.so:ro
+
+  ollama-bonsai-1:
+    <<: *bonsai
+    container_name: ollama-bonsai-1
+    ports:
+      - "11442:11434"
+    environment:
+      <<: *ollama-env
+      CUDA_VISIBLE_DEVICES: "0"
+      OLLAMA_SCHED_SPREAD: "false"
+      OLLAMA_CONTEXT_LENGTH: "49152"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["1"]
+
+  ollama-bonsai-2:
+    <<: *bonsai
+    container_name: ollama-bonsai-2
+    ports:
+      - "11443:11434"
+    environment:
+      <<: *ollama-env
+      CUDA_VISIBLE_DEVICES: "0"
+      OLLAMA_SCHED_SPREAD: "false"
+      OLLAMA_CONTEXT_LENGTH: "49152"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["2"]
+
+  ollama-bonsai-3:
+    <<: *bonsai
+    container_name: ollama-bonsai-3
+    ports:
+      - "11444:11434"
+    environment:
+      <<: *ollama-env
+      CUDA_VISIBLE_DEVICES: "0"
+      OLLAMA_SCHED_SPREAD: "false"
+      OLLAMA_CONTEXT_LENGTH: "49152"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["3"]
+
+volumes:
+  ollama-models:

@@ -18,8 +18,8 @@ def load(name):
 class CompatibilityGuards(unittest.TestCase):
     def test_missing_upstream_files_fail_the_build(self):
         with tempfile.TemporaryDirectory() as root:
-            for name in ('patch-ollama-fa', 'patch-ollama-dynamic-pool', 'patch-ollama-batch', 'patch-ollama-discovery', 'patch-ollama-mtp-default', 'patch-llama-cuda-graphs-legacy', 'patch-llama-fit-nextn', 'patch-llama-pipeline-parallel',
-                         'patch-llama-input-gpu', 'patch-llama-tier-fitting', 'patch-llama-jinja-tojson'):
+            for name in ('patch-ollama-fa', 'patch-ollama-dynamic-pool', 'patch-ollama-batch', 'patch-ollama-discovery', 'patch-ollama-mtp-default', 'patch-ollama-rpc', 'patch-llama-cuda-graphs-legacy', 'patch-llama-fit-nextn', 'patch-llama-pipeline-parallel',
+                         'patch-llama-input-gpu', 'patch-llama-tier-fitting', 'patch-llama-jinja-tojson', 'patch-llama-nccl-config', 'patch-llama-jev-decision'):
                 with self.subTest(patch=name):
                     result = subprocess.run([sys.executable, str(SCRIPTS / (name + '.py')), root],
                                             capture_output=True, timeout=10)
@@ -34,6 +34,31 @@ class CompatibilityGuards(unittest.TestCase):
             self.assertTrue(module.patch(path))
             first = path.read_text()
             self.assertTrue(module.patch(path))
+            self.assertEqual(path.read_text(), first)
+
+    def test_rpc_patch_needs_pool_patch_is_idempotent_and_opt_in(self):
+        pool = load('patch-ollama-dynamic-pool')
+        rpc = load('patch-ollama-rpc')
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'llama_server.go'
+            upstream = ('\tparams = appendFlashAttentionArgs(params, launch.gpus)\n'
+                        '// LlamaServerFlashAttention\nfunc LlamaServerFlashAttention() {}\n')
+            path.write_text(upstream)
+            self.assertFalse(rpc.patch(path))
+            self.assertEqual(path.read_text(), upstream)
+            self.assertTrue(pool.patch(path))
+            self.assertTrue(rpc.patch(path))
+            first = path.read_text()
+            self.assertEqual(first.count('func llamaServerRPCServers() string'), 1)
+            self.assertEqual(first.count('params = append(params, "--rpc", _rpc)'), 1)
+            # --rpc only with OLLAMA_RPC_SERVERS set, and never as LLAMA_ARG_RPC (would reach the discovery)
+            self.assertIn('if _rpc := llamaServerRPCServers(); _rpc != "" {', first)
+            self.assertNotIn('LLAMA_ARG_RPC', first)
+            # the early return sits in selectGPUPool, in front of the fast-pool decision
+            pool_body = first[first.index('func selectGPUPool('):]
+            self.assertLess(pool_body.index('if llamaServerRPCServers() != "" {'),
+                            pool_body.index('fastDevices := os.Getenv("OLLAMA_FAST_GPU_DEVICES")'))
+            self.assertTrue(rpc.patch(path))
             self.assertEqual(path.read_text(), first)
 
     def test_removed_split_buffer_requires_both_device_selections(self):
@@ -190,6 +215,59 @@ class CompatibilityGuards(unittest.TestCase):
         self.assertIn('LLM_ARCH_KOLIBRI1', patch_text)
         self.assertNotIn('\n+++ b/conversion/', patch_text)
 
+
+    def test_nccl_config_patch_guards_maxctas_and_is_idempotent(self):
+        module = load('patch-llama-nccl-config')
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'ggml-cuda.cu'
+            path.write_text('unrelated\n')
+            self.assertFalse(module.patch(path))
+            # llama.cpp renamed the constant (DGX_SPARK -> GB10, b12651): both spellings must be patched
+            for const in ('GGML_CUDA_CC_DGX_SPARK', 'GGML_CUDA_CC_GB10'):
+                upstream = ('    const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;\n'
+                            f'    if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == {const}) {{\n'
+                            '        config.maxCTAs = 8;\n'
+                            '    }\n')
+                path.write_text(upstream)
+                self.assertTrue(module.patch(path))
+                patched = path.read_text()
+                self.assertIn('#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 17, 1)', patched)
+                self.assertIn(f'cc == {const}', patched)
+                self.assertIn('GGML_UNUSED(cc);', patched)
+                # the member is only reached inside the version guard
+                self.assertLess(patched.index('#if NCCL_VERSION_CODE'), patched.index('config.maxCTAs'))
+                self.assertLess(patched.index('config.maxCTAs'), patched.index('#else'))
+                self.assertTrue(module.patch(path))
+                self.assertEqual(path.read_text(), patched)
+
+    def test_jev_decision_patch_is_atomic_and_idempotent(self):
+        module = load('patch-llama-jev-decision')
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / 'common').mkdir()
+            (base / 'common' / 'common.h').write_text('unrelated\n')
+            # anchors are missing: the patch fails and writes nothing
+            self.assertFalse(module.patch(base))
+            self.assertEqual((base / 'common' / 'common.h').read_text(), 'unrelated\n')
+            # a tree in which every anchor occurs exactly once
+            sources = {}
+            for rel, old, _ in module.EDITS:
+                sources[rel] = sources.get(rel, '') + old
+            for rel, text in sources.items():
+                (base / rel).parent.mkdir(parents=True, exist_ok=True)
+                (base / rel).write_text(text)
+            self.assertTrue(module.patch(base))
+            patched = {rel: (base / rel).read_text() for rel in sources}
+            self.assertIn('COMMON_DECISION_TYPE_JEV', patched[Path('common/common.h')])
+            self.assertTrue(module.patch(base))
+            self.assertEqual(patched, {rel: (base / rel).read_text() for rel in sources})
+            # a duplicated anchor is refused and the tree stays as it was
+            (base / 'tools/server/server-decision.h').write_text(sources[Path('tools/server/server-decision.h')] * 2)
+            (base / 'common' / 'common.h').write_text(sources[Path('common/common.h')])
+            before = (base / 'common' / 'common.cpp').read_text()
+            (base / 'common' / 'common.cpp').write_text(sources[Path('common/common.cpp')])
+            self.assertFalse(module.patch(base))
+            self.assertEqual((base / 'common' / 'common.cpp').read_text(), sources[Path('common/common.cpp')])
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,901 @@
+diff --git a/ggml/src/ggml-cuda/getrows.cu b/ggml/src/ggml-cuda/getrows.cu
+index 04a1701a1..c46f19474 100644
+--- a/ggml/src/ggml-cuda/getrows.cu
++++ b/ggml/src/ggml-cuda/getrows.cu
+@@ -2,6 +2,7 @@
+ #include "getrows.cuh"
+ #include "dequantize.cuh"
+ #include "convert.cuh"
++#include "maxwell-planar.cuh"
+ 
+ template<int qk, int qr, dequantize_kernel_t dequantize_kernel, typename dst_t>
+ static __global__ void k_get_rows(
+@@ -454,6 +455,11 @@ void ggml_cuda_op_get_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+ 
++    // [maxwell-opt] repacked PQ2_0 weight (sm_5x), e.g. a tied token embedding
++    if (ggml_cuda_mwp_get_rows(ctx, dst)) {
++        return;
++    }
++
+     cudaStream_t stream = ctx.stream();
+ 
+     GGML_TENSOR_BINARY_OP_LOCALS
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 5d6b2f356..d6f8efb2a 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -5,6 +5,7 @@
+ 
+ #include "ggml-cuda/allreduce.cuh"
+ #include "ggml-cuda/common.cuh"
++#include "ggml-cuda/maxwell-planar.cuh"
+ #include "ggml-cuda/graph.cuh"
+ #include "ggml-cuda/acc.cuh"
+ #include "ggml-cuda/add-id.cuh"
+@@ -1047,6 +1048,14 @@ static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
+     return buffer->iface.free_buffer == ggml_backend_cuda_buffer_free_buffer;
+ }
+ 
++// [maxwell-opt] restore the stock PQ2_0 layout before any raw access to a repacked weight tensor (see maxwell-planar.cuh)
++static inline void ggml_cuda_mwp_expose(const ggml_tensor * t, int device, cudaStream_t stream) {
++    if (t != nullptr && ggml_cuda_mwp_is_planar(t)) {
++        ggml_cuda_set_device(device);
++        ggml_cuda_mwp_unrepack(const_cast<ggml_tensor *>(t), stream);
++    }
++}
++
+ static void * ggml_backend_cuda_buffer_get_base(ggml_backend_buffer_t buffer) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
+     return ctx->dev_ptr;
+@@ -1085,6 +1094,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+@@ -1093,6 +1103,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+@@ -1102,6 +1113,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpy2DAsync(
+         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
+@@ -1112,6 +1124,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
+ 
++    ggml_cuda_mwp_expose(tensor, ctx->device, cudaStreamPerThread);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpy2DAsync(
+         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
+@@ -1122,6 +1135,9 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
+ 
+     ggml_cuda_set_device(ctx->device);
++    for (size_t i_pq2 = 0; i_pq2 < n_tensors; i_pq2++) {
++        ggml_cuda_mwp_expose(tensors[i_pq2], ctx->device, cudaStreamPerThread);
++    }
+ 
+     if (!ggml_cuda_pinned_memory_disabled() &&
+             ggml_cuda_set_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
+@@ -1147,6 +1163,9 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
+ 
+     ggml_cuda_set_device(ctx->device);
++    for (size_t i_pq2 = 0; i_pq2 < n_tensors; i_pq2++) {
++        ggml_cuda_mwp_expose(tensors[i_pq2], ctx->device, cudaStreamPerThread);
++    }
+ 
+     if (!ggml_cuda_pinned_memory_disabled() &&
+             ggml_cuda_get_tensor_n(ctx->device, tensors, data, offsets, sizes, n_tensors)) {
+@@ -1172,6 +1191,8 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+     if (ggml_backend_buffer_is_cuda(src->buffer)) {
+         ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src->buffer->context;
+         ggml_backend_cuda_buffer_context * dst_ctx = (ggml_backend_cuda_buffer_context *)dst->buffer->context;
++        ggml_cuda_mwp_expose(src, src_ctx->device, cudaStreamPerThread);
++        ggml_cuda_mwp_expose(dst, dst_ctx->device, cudaStreamPerThread);
+         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
+         // in which case a same-device copy (not a peer copy) is required
+         const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
+@@ -1217,6 +1238,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
+     }
+ #endif
+ 
++    for (size_t i_pq2 = 0; i_pq2 < n_tensors; i_pq2++) {
++        if (ggml_cuda_mwp_is_planar(srcs[i_pq2]) || ggml_cuda_mwp_is_planar(dsts[i_pq2])) {
++            return false;    // the generic fallback goes through get/set, which restore the stock layout
++        }
++    }
++
+     ggml_cuda_set_device(dst_ctx->device);
+ 
+     for (size_t i = 0; i < n_tensors; i++) {
+@@ -1958,7 +1985,19 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+     } else {
+         src0_alloc.alloc(ggml_nelements(src0));
+ 
+-        if (ggml_is_contiguously_allocated(src0)) {
++        if (ggml_cuda_mwp_is_planar(src0)) {
++            // [maxwell-opt] row-planar PQ2_0: dequantize into a contiguous [rows][K] matrix
++            if constexpr (std::is_same_v<cuda_t, float>) {
++                ggml_cuda_mwp_to_f32(src0, (float *) src0_alloc.get(), main_stream);
++            } else if constexpr (std::is_same_v<cuda_t, half>) {
++                ggml_cuda_mwp_to_f16(src0, (half *) src0_alloc.get(), main_stream);
++            } else {
++                GGML_ABORT("planar PQ2_0 weights are only dequantized to F32/F16");
++            }
++            s01 = ne00;
++            s02 = ne01*s01;
++            s03 = ne02*s02;
++        } else if (ggml_is_contiguously_allocated(src0)) {
+             const auto convert_func = traits::convert(src0->type);
+             GGML_ASSERT(convert_func != nullptr);
+             convert_func(src0->data, src0_alloc.get(), ggml_nelements(src0), main_stream);
+@@ -2241,6 +2280,15 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return false;
+     }
+ 
++    // [maxwell-opt] repacked PQ2_0 weight: the FP32 decode kernel for one column, cuBLAS (planar dequantization) otherwise
++    if (ggml_cuda_mwp_is_planar(src0)) {
++        if (ne11 == 1 && ne12 == 1 && ne13 == 1 && ggml_cuda_mwp_mul_mat_vec(ctx, src0, src1, dst, nullptr)) {
++            return false;
++        }
++        ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
++        return false;
++    }
++
+     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
+     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
+ 
+@@ -2981,6 +3029,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+ 
+     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
+ 
+     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+ }
+@@ -2990,6 +3039,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+ 
+     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
+ 
+     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
+ }
+@@ -3000,6 +3050,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+ 
+     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
+ 
+     CUDA_CHECK(cudaMemcpy2DAsync(
+         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+@@ -3011,6 +3062,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
+     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+ 
+     GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
++    ggml_cuda_mwp_expose(tensor, cuda_ctx->device, cuda_ctx->stream());
+ 
+     CUDA_CHECK(cudaMemcpy2DAsync(
+         data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
+@@ -3028,6 +3080,10 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+         return false;
+     }
+ 
++    if (ggml_cuda_mwp_is_planar(src) || ggml_cuda_mwp_is_planar(dst)) {
++        return false;
++    }
++
+     // device -> device copy
+     ggml_backend_cuda_context * cuda_ctx_src = (ggml_backend_cuda_context *) backend_src->context;
+     ggml_backend_cuda_context * cuda_ctx_dst = (ggml_backend_cuda_context *) backend_dst->context;
+@@ -3532,6 +3588,26 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+ 
+     ggml_cuda_set_device(cuda_ctx->device);
+ 
++    // [maxwell-opt] one-time relayout of the PQ2_0 weights used by this graph (sm_5x only), before any CUDA graph capture
++    {
++        const int cc_pq2 = ggml_cuda_info().devices[cuda_ctx->device].cc;
++        if (cc_pq2 < GGML_CUDA_CC_DP4A && ggml_cuda_maxwell_opt_enabled()) {
++            for (int i = 0; i < cgraph->n_nodes; i++) {
++                ggml_tensor * node = cgraph->nodes[i];
++                if (node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_GET_ROWS) {
++                    continue;
++                }
++                ggml_tensor * w = node->src[0];
++                if (w != nullptr && ggml_cuda_mwp_type(w->type) && !ggml_cuda_mwp_is_planar(w) && w->buffer != nullptr &&
++                        ggml_backend_buffer_is_cuda(w->buffer) &&
++                        ((ggml_backend_cuda_buffer_context *) w->buffer->context)->device == cuda_ctx->device &&
++                        ggml_cuda_mwp_eligible(w, cc_pq2)) {
++                    ggml_cuda_mwp_repack(w, cuda_ctx->stream());
++                }
++            }
++        }
++    }
++
+     bool use_cuda_graph             = false;
+     bool cuda_graph_update_required = false;
+     const void * graph_key = nullptr;
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cu b/ggml/src/ggml-cuda/maxwell-planar.cu
+new file mode 100644
+index 000000000..2be521e92
+--- /dev/null
++++ b/ggml/src/ggml-cuda/maxwell-planar.cu
+@@ -0,0 +1,582 @@
++// [maxwell-opt] row-planar PQ2_0 / PTQ1_0 layouts and FP32-FMA decode kernels for sm_5x, see maxwell-planar.cuh
++#include "maxwell-planar.cuh"
++#include "unary.cuh"
++
++#include <cstdlib>
++#include <cstring>
++
++char ggml_cuda_mwp_tag = 0;
++
++bool ggml_cuda_maxwell_opt_enabled() {
++    static const bool enabled = [] {
++        const char * e = getenv("OLLAMA_MAXWELL_OPT");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return enabled;
++}
++
++static size_t mwp_row_bytes(ggml_type type, int64_t k) {
++    return type == GGML_TYPE_PQ2_0 ? (size_t) (k / QK_PQ2_0) * sizeof(block_pq2_0) : (size_t) (k / QK_PTQ1_0) * sizeof(block_ptq1_0);
++}
++
++bool ggml_cuda_mwp_eligible(const ggml_tensor * t, int cc) {
++    if (!ggml_cuda_maxwell_opt_enabled() || !ggml_cuda_mwp_type(t->type) || cc >= GGML_CUDA_CC_DP4A) {
++        return false;
++    }
++    if (t->view_src != nullptr || t->ne[2] != 1 || t->ne[3] != 1) {
++        return false;
++    }
++    // PQ2_0 rows must stay 8-byte aligned (uint2 loads), PTQ1_0 rows 4-byte aligned (uint32 loads)
++    const int64_t k_mult = t->type == GGML_TYPE_PQ2_0 ? 512 : 128;
++    if ((t->ne[0] % k_mult) != 0) {
++        return false;
++    }
++    const uintptr_t align = t->type == GGML_TYPE_PQ2_0 ? 7 : 3;
++    return t->nb[1] == mwp_row_bytes(t->type, t->ne[0]) && (((uintptr_t) t->data) & align) == 0;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// row-local layout conversion
++// ---------------------------------------------------------------------------------------------------------------------
++
++template <bool PTQ>
++__global__ void k_mwp_relayout(char * __restrict__ w, const int nblk, const size_t row_bytes, const bool to_planar) {
++    extern __shared__ uint32_t mwp_row[];
++    char * base = w + (size_t) blockIdx.x * row_bytes;
++    for (size_t i = threadIdx.x; i < row_bytes / 4; i += blockDim.x) {
++        mwp_row[i] = ((const uint32_t *) base)[i];
++    }
++    __syncthreads();
++    const uint8_t * s = (const uint8_t *) mwp_row;
++    const int total = (int) row_bytes;
++    for (int o = threadIdx.x; o < total; o += blockDim.x) {
++        uint8_t v;
++        if (!PTQ) {
++            if (to_planar) {
++                if (o < nblk * 32) {
++                    v = s[(o >> 5) * 34 + 2 + (o & 31)];
++                } else {
++                    const int j = o - nblk * 32;
++                    v = s[(j >> 1) * 34 + (j & 1)];
++                }
++            } else {
++                const int b = o / 34, r = o - b * 34;
++                v = r < 2 ? s[nblk * 32 + 2 * b + r] : s[b * 32 + (r - 2)];
++            }
++        } else {
++            // stock block: qs[0..15] | qs[16..23] | qh[0..1] | d[0..1]   (28 bytes)
++            if (to_planar) {
++                if (o < 16 * nblk)      { v = s[(o >> 4) * 28 + (o & 15)]; }
++                else if (o < 24 * nblk) { const int j = o - 16 * nblk; v = s[(j >> 3) * 28 + 16 + (j & 7)]; }
++                else if (o < 26 * nblk) { const int j = o - 24 * nblk; v = s[(j >> 1) * 28 + 24 + (j & 1)]; }
++                else                    { const int j = o - 26 * nblk; v = s[(j >> 1) * 28 + 26 + (j & 1)]; }
++            } else {
++                const int b = o / 28, r = o - b * 28;
++                if (r < 16)      { v = s[b * 16 + r]; }
++                else if (r < 24) { v = s[16 * nblk + b * 8 + (r - 16)]; }
++                else if (r < 26) { v = s[24 * nblk + b * 2 + (r - 24)]; }
++                else             { v = s[26 * nblk + b * 2 + (r - 26)]; }
++            }
++        }
++        base[o] = v;
++    }
++}
++
++static void mwp_relayout(ggml_tensor * t, cudaStream_t stream, bool to_planar) {
++    const bool ptq = t->type == GGML_TYPE_PTQ1_0;
++    const int nblk = (int) (t->ne[0] / (ptq ? QK_PTQ1_0 : QK_PQ2_0));
++    const size_t row_bytes = mwp_row_bytes(t->type, t->ne[0]);
++    if (ptq) {
++        k_mwp_relayout<true ><<<(unsigned) t->ne[1], 128, row_bytes, stream>>>((char *) t->data, nblk, row_bytes, to_planar);
++    } else {
++        k_mwp_relayout<false><<<(unsigned) t->ne[1], 128, row_bytes, stream>>>((char *) t->data, nblk, row_bytes, to_planar);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    t->extra = to_planar ? (void *) &ggml_cuda_mwp_tag : nullptr;
++}
++
++void ggml_cuda_mwp_repack(ggml_tensor * t, cudaStream_t stream)   { mwp_relayout(t, stream, true);  }
++void ggml_cuda_mwp_unrepack(ggml_tensor * t, cudaStream_t stream) { mwp_relayout(t, stream, false); }
++
++// ---------------------------------------------------------------------------------------------------------------------
++// shared epilogue: bias, optional gate (GLU)
++// ---------------------------------------------------------------------------------------------------------------------
++
++template <bool has_gate, bool has_bias>
++static __device__ __forceinline__ void mwp_store(float * __restrict__ y, const float * __restrict__ bias, const float * __restrict__ gbias,
++        const ggml_glu_op glu_op, const float glu_limit, const int row, float v, float g) {
++    if constexpr (has_bias) {
++        v += bias[row];
++    }
++    if constexpr (has_gate) {
++        if (gbias) {
++            g += gbias[row];
++        }
++        switch (glu_op) {
++            case GGML_GLU_OP_SWIGLU:       v *= ggml_cuda_op_silu_single(g); break;
++            case GGML_GLU_OP_GEGLU:        v *= ggml_cuda_op_gelu_single(g); break;
++            case GGML_GLU_OP_SWIGLU_OAI:   v  = ggml_cuda_op_swiglu_oai_single(g, v); break;
++            case GGML_GLU_OP_SWIGLU_CLAMP: v  = ggml_cuda_op_swiglu_clamp_single(g, v, glu_limit); break;
++            default:                       v *= g; break;
++        }
++    }
++    y[row] = v;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// PQ2_0 decode: one warp = R rows, lane = 32-weight chunks l, l+32, ...; nibble LUT in shared memory
++// ---------------------------------------------------------------------------------------------------------------------
++
++template <int R, bool has_gate, bool has_bias>
++__global__ void __launch_bounds__(128) k_pq2_mv(
++        const char * __restrict__ w, const char * __restrict__ wg, const float * __restrict__ x, float * __restrict__ y,
++        const float * __restrict__ bias, const float * __restrict__ gbias, const ggml_glu_op glu_op, const float glu_limit,
++        const int rows, const int K, const size_t row_bytes) {
++    __shared__ float2 lut[16];
++    if (threadIdx.x < 16) {
++        lut[threadIdx.x] = make_float2((float) (int) (threadIdx.x & 3) - 1.0f, (float) (int) ((threadIdx.x >> 2) & 3) - 1.0f);
++    }
++    __syncthreads();
++
++    const int lane = threadIdx.x & 31;
++    const int row0 = ((blockIdx.x * blockDim.x + threadIdx.x) >> 5) * R;
++    if (row0 >= rows) {
++        return;
++    }
++    const int nchunk = K >> 5;
++    const uint32_t d_off = (uint32_t) (K >> 2);
++
++    // row base pointers hoisted out of the chunk loop (64-bit multiplies are XMAD sequences on Maxwell)
++    const char * wr[R];
++    const char * gr[has_gate ? R : 1];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        const size_t rb = (size_t) min(row0 + r, rows - 1) * row_bytes;
++        wr[r] = w + rb;
++        if constexpr (has_gate) {
++            gr[r] = wg + rb;
++        }
++    }
++
++    float acc[R]  = {};
++    float accg[has_gate ? R : 1] = {};
++
++    for (int c = lane; c < nchunk; c += 32) {
++        float xv[32];
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            const float4 t = __ldg((const float4 *) (x + c * 32) + i);
++            xv[4*i] = t.x; xv[4*i+1] = t.y; xv[4*i+2] = t.z; xv[4*i+3] = t.w;
++        }
++        uint2 wv[R];
++        float d[R];
++        [[maybe_unused]] uint2 gv[has_gate ? R : 1];
++        [[maybe_unused]] float e[has_gate ? R : 1];
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            wv[r] = __ldg((const uint2 *) (wr[r] + (uint32_t) c * 8));
++            d[r]  = __half2float(__ldg((const half *) (wr[r] + d_off + (uint32_t) (c >> 2) * 2)));
++            if constexpr (has_gate) {
++                gv[r] = __ldg((const uint2 *) (gr[r] + (uint32_t) c * 8));
++                e[r]  = __half2float(__ldg((const half *) (gr[r] + d_off + (uint32_t) (c >> 2) * 2)));
++            }
++        }
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            float p = 0.0f;
++#pragma unroll
++            for (int j = 0; j < 8; ++j) {
++                const uint32_t v = j < 4 ? wv[r].x : wv[r].y;
++                const uint32_t byte = (v >> (8 * (j & 3))) & 0xFF;
++                const float2 a = lut[byte & 15], b = lut[byte >> 4];
++                p = fmaf(a.x, xv[4*j],   p);
++                p = fmaf(a.y, xv[4*j+1], p);
++                p = fmaf(b.x, xv[4*j+2], p);
++                p = fmaf(b.y, xv[4*j+3], p);
++            }
++            acc[r] = fmaf(d[r], p, acc[r]);
++            if constexpr (has_gate) {
++                float q = 0.0f;
++#pragma unroll
++                for (int j = 0; j < 8; ++j) {
++                    const uint32_t v = j < 4 ? gv[r].x : gv[r].y;
++                    const uint32_t byte = (v >> (8 * (j & 3))) & 0xFF;
++                    const float2 a = lut[byte & 15], b = lut[byte >> 4];
++                    q = fmaf(a.x, xv[4*j],   q);
++                    q = fmaf(a.y, xv[4*j+1], q);
++                    q = fmaf(b.x, xv[4*j+2], q);
++                    q = fmaf(b.y, xv[4*j+3], q);
++                }
++                accg[r] = fmaf(e[r], q, accg[r]);
++            }
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        const float v = warp_reduce_sum<WARP_SIZE>(acc[r]);
++        float g = 0.0f;
++        if constexpr (has_gate) {
++            g = warp_reduce_sum<WARP_SIZE>(accg[r]);
++        }
++        if (lane == 0 && row0 + r < rows) {
++            mwp_store<has_gate, has_bias>(y, bias, gbias, glu_op, glu_limit, row0 + r, v, g);
++        }
++    }
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// PTQ1_0 decode: four lanes per 128-weight block, eight blocks per warp step. Digits come out of the base-3 walk
++// (m = v*3, digit = m >> 8, v = m & 0xFF) four bytes at a time in 16-bit lanes; a digit d in {0,1,2} is moved into the float
++// mantissa (f = 1 + d/4), so sum x*(d-1) = 4*sum(x*f) - 5*sum(x).
++// ---------------------------------------------------------------------------------------------------------------------
++
++// The compiler folds v+v+v and (v*3)<<13 into 32-bit multiplies, which are XMAD sequences on Maxwell (3 instructions each).
++// An opaque shift keeps them as shift-add (ISCADD) and plain shifts.
++static __device__ __forceinline__ uint32_t mwp_shl(uint32_t x, int n) {
++    uint32_t r;
++    asm("shl.b32 %0, %1, %2;" : "=r"(r) : "r"(x), "r"(n));
++    return r;
++}
++static __device__ __forceinline__ uint32_t mwp_x3(uint32_t v) {
++    return mwp_shl(v, 1) + v;
++}
++
++static __device__ __forceinline__ float mwp_f_hi(uint32_t m) {         // digit in bits 8..9
++    return __uint_as_float((mwp_shl(m, 13) & 0x00600000u) | 0x3F800000u);
++}
++static __device__ __forceinline__ float mwp_f_lo(uint32_t m) {         // digit in bits 24..25
++    return __uint_as_float(((m >> 3) & 0x00600000u) | 0x3F800000u);
++}
++
++// 20 weights: one 4-byte word, five steps, element order of step t: bytes 0..3 -> x4[t].{x,y,z,w}
++static __device__ __forceinline__ float mwp_ptq_word(const uint32_t wv, const float4 (&x4)[5]) {
++    uint32_t vlo = wv & 0x00FF00FFu, vhi = (wv >> 8) & 0x00FF00FFu;
++    float p = 0.0f;
++#pragma unroll
++    for (int t = 0; t < 5; ++t) {
++        const uint32_t mlo = mwp_x3(vlo), mhi = mwp_x3(vhi);
++        vlo = mlo & 0x00FF00FFu;
++        vhi = mhi & 0x00FF00FFu;
++        p = fmaf(mwp_f_hi(mlo), x4[t].x, p);      // byte 0
++        p = fmaf(mwp_f_hi(mhi), x4[t].y, p);      // byte 1
++        p = fmaf(mwp_f_lo(mlo), x4[t].z, p);      // byte 2
++        p = fmaf(mwp_f_lo(mhi), x4[t].w, p);      // byte 3
++    }
++    return p;
++}
++
++template <int R, bool has_gate, bool has_bias>
++__global__ void __launch_bounds__(128) k_ptq_mv(
++        const char * __restrict__ w, const char * __restrict__ wg, const float * __restrict__ x, float * __restrict__ y,
++        const float * __restrict__ bias, const float * __restrict__ gbias, const ggml_glu_op glu_op, const float glu_limit,
++        const int rows, const int K, const size_t row_bytes) {
++    const int lane = threadIdx.x & 31;
++    const int g    = lane & 3;           // word / byte group inside the block
++    const int sub  = lane >> 2;          // block slot inside the warp step
++    const int row0 = ((blockIdx.x * blockDim.x + threadIdx.x) >> 5) * R;
++    if (row0 >= rows) {
++        return;
++    }
++    const int nblk = K >> 7;
++    const uint32_t offB = 16u * nblk, offC = 24u * nblk, offD = 26u * nblk;
++
++    const char * wr[R];
++    const char * gr[has_gate ? R : 1];
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        const size_t rb = (size_t) min(row0 + r, rows - 1) * row_bytes;
++        wr[r] = w + rb;
++        if constexpr (has_gate) {
++            gr[r] = wg + rb;
++        }
++    }
++
++    float acc[R]  = {};
++    float accg[has_gate ? R : 1] = {};
++
++    for (int kb = sub; kb < nblk; kb += 8) {
++        const uint32_t oa = (uint32_t) kb * 16u + g * 4u;
++        const uint32_t ob = offB + (uint32_t) kb * 8u + g * 4u;
++        const uint32_t oc = offC + (uint32_t) kb * 2u + (g - 2);
++        const uint32_t od = offD + (uint32_t) kb * 2u;
++        const float * xb = x + (size_t) kb * 128;
++        float4 xa[5];
++#pragma unroll
++        for (int t = 0; t < 5; ++t) {
++            xa[t] = __ldg((const float4 *) (xb + 16 * t + 4 * g));
++        }
++        float4 xr[5];
++        float  xc[4];
++        float  sx = 0.0f;
++#pragma unroll
++        for (int t = 0; t < 5; ++t) {
++            sx += (xa[t].x + xa[t].y) + (xa[t].z + xa[t].w);
++        }
++        if (g < 2) {
++#pragma unroll
++            for (int t = 0; t < 5; ++t) {
++                xr[t] = __ldg((const float4 *) (xb + 80 + 8 * t + 4 * g));
++                sx += (xr[t].x + xr[t].y) + (xr[t].z + xr[t].w);
++            }
++        } else {
++#pragma unroll
++            for (int t = 0; t < 4; ++t) {
++                xc[t] = __ldg(xb + 120 + 2 * t + (g - 2));
++                sx += xc[t];
++            }
++        }
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            const char * wrow = wr[r];
++            const uint32_t wa = __ldg((const uint32_t *) (wrow + oa));
++            const float d = __half2float(__ldg((const half *) (wrow + od)));
++            float p;
++            if (g < 2) {
++                p = mwp_ptq_word(wa, xa) + mwp_ptq_word(__ldg((const uint32_t *) (wrow + ob)), xr);
++            } else {
++                p = mwp_ptq_word(wa, xa);
++                uint32_t v = __ldg((const uint8_t *) (wrow + oc));
++#pragma unroll
++                for (int t = 0; t < 4; ++t) {
++                    const uint32_t m = mwp_x3(v);
++                    v = m & 0xFFu;
++                    p = fmaf(mwp_f_hi(m), xc[t], p);
++                }
++            }
++            acc[r] = fmaf(d, fmaf(4.0f, p, -5.0f * sx), acc[r]);
++            if constexpr (has_gate) {
++                const char * grow = gr[r];
++                const uint32_t ga = __ldg((const uint32_t *) (grow + oa));
++                const float e = __half2float(__ldg((const half *) (grow + od)));
++                float q;
++                if (g < 2) {
++                    q = mwp_ptq_word(ga, xa) + mwp_ptq_word(__ldg((const uint32_t *) (grow + ob)), xr);
++                } else {
++                    q = mwp_ptq_word(ga, xa);
++                    uint32_t v = __ldg((const uint8_t *) (grow + oc));
++#pragma unroll
++                    for (int t = 0; t < 4; ++t) {
++                        const uint32_t m = mwp_x3(v);
++                        v = m & 0xFFu;
++                        q = fmaf(mwp_f_hi(m), xc[t], q);
++                    }
++                }
++                accg[r] = fmaf(e, fmaf(4.0f, q, -5.0f * sx), accg[r]);
++            }
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        const float v = warp_reduce_sum<WARP_SIZE>(acc[r]);
++        float gsum = 0.0f;
++        if constexpr (has_gate) {
++            gsum = warp_reduce_sum<WARP_SIZE>(accg[r]);
++        }
++        if (lane == 0 && row0 + r < rows) {
++            mwp_store<has_gate, has_bias>(y, bias, gbias, glu_op, glu_limit, row0 + r, v, gsum);
++        }
++    }
++}
++
++template <int R, bool has_gate, bool has_bias>
++static void mwp_launch(const ggml_tensor * src0, const char * gate, const float * x, float * y, const float * bias,
++        const float * gbias, ggml_glu_op glu_op, float glu_limit, cudaStream_t stream) {
++    const int rows = (int) src0->ne[1];
++    const int K    = (int) src0->ne[0];
++    const int groups = (rows + R - 1) / R;
++    const int blocks = (groups + 3) / 4;
++    if (src0->type == GGML_TYPE_PQ2_0) {
++        k_pq2_mv<R, has_gate, has_bias><<<blocks, 128, 0, stream>>>((const char *) src0->data, gate, x, y, bias, gbias,
++                glu_op, glu_limit, rows, K, src0->nb[1]);
++    } else {
++        k_ptq_mv<R, has_gate, has_bias><<<blocks, 128, 0, stream>>>((const char *) src0->data, gate, x, y, bias, gbias,
++                glu_op, glu_limit, rows, K, src0->nb[1]);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++bool ggml_cuda_mwp_mul_mat_vec(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1,
++        ggml_tensor * dst, const ggml_cuda_mm_fusion_args_device * fusion) {
++    if (!ggml_cuda_mwp_is_planar(src0) || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
++            src1->ne[1] != 1 || src1->ne[2] != 1 || src1->ne[3] != 1 || src1->ne[0] != src0->ne[0] ||
++            src1->nb[0] != sizeof(float) || (((uintptr_t) src1->data) & 15) != 0 || dst->nb[0] != sizeof(float) ||
++            dst->ne[0] != src0->ne[1]) {
++        return false;
++    }
++    if (fusion && (fusion->x_scale || fusion->gate_scale || fusion->shared_up)) {
++        return false;
++    }
++    const float * x = (const float *) src1->data;
++    float * y = (float *) dst->data;
++    cudaStream_t stream = ctx.stream();
++
++    const float * bias  = fusion ? (const float *) fusion->x_bias    : nullptr;
++    const char  * gate  = fusion ? (const char *)  fusion->gate      : nullptr;
++    const float * gbias = fusion ? (const float *) fusion->gate_bias : nullptr;
++    const ggml_glu_op glu_op = fusion ? fusion->glu_op : GGML_GLU_OP_SWIGLU;
++    const float glu_limit = fusion ? fusion->glu_limit : 0.0f;
++    const bool ptq = src0->type == GGML_TYPE_PTQ1_0;
++
++    if (gate) {
++        if (ptq) {
++            if (bias) { mwp_launch<2, true, true >(src0, gate, x, y, bias, gbias, glu_op, glu_limit, stream); }
++            else      { mwp_launch<2, true, false>(src0, gate, x, y, nullptr, gbias, glu_op, glu_limit, stream); }
++        } else {
++            if (bias) { mwp_launch<4, true, true >(src0, gate, x, y, bias, gbias, glu_op, glu_limit, stream); }
++            else      { mwp_launch<4, true, false>(src0, gate, x, y, nullptr, gbias, glu_op, glu_limit, stream); }
++        }
++        return true;
++    }
++    if (ptq) {
++        if (bias) { mwp_launch<4, false, true >(src0, nullptr, x, y, bias, nullptr, glu_op, glu_limit, stream); }
++        else      { mwp_launch<4, false, false>(src0, nullptr, x, y, nullptr, nullptr, glu_op, glu_limit, stream); }
++    } else {
++        if (bias) { mwp_launch<8, false, true >(src0, nullptr, x, y, bias, nullptr, glu_op, glu_limit, stream); }
++        else      { mwp_launch<8, false, false>(src0, nullptr, x, y, nullptr, nullptr, glu_op, glu_limit, stream); }
++    }
++    return true;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// dequantization of planar rows (cuBLAS prefill path, GET_ROWS)
++// ---------------------------------------------------------------------------------------------------------------------
++
++template <typename T> __device__ __forceinline__ T mwp_from_float(float v);
++template <> __device__ __forceinline__ float mwp_from_float<float>(float v) { return v; }
++template <> __device__ __forceinline__ half  mwp_from_float<half >(float v) { return __float2half(v); }
++
++// element e of a planar row
++template <bool PTQ>
++static __device__ __forceinline__ float mwp_elem(const uint8_t * row, const int K, const int nblk, const int e) {
++    if (!PTQ) {
++        const uint8_t byte = row[e >> 2];
++        const float d = __half2float(((const half *) (row + (K >> 2)))[e >> 7]);
++        return ((int) ((byte >> (2 * (e & 3))) & 3) - 1) * d;
++    } else {
++        const int kb = e >> 7, i = e & 127;
++        uint32_t v;
++        int t;
++        if (i < 80)       { t = i >> 4;         v = row[kb * 16 + (i & 15)]; }
++        else if (i < 120) { const int j = i - 80;  t = j >> 3; v = row[16 * nblk + kb * 8 + (j & 7)]; }
++        else              { const int j = i - 120; t = j >> 1; v = row[24 * nblk + kb * 2 + (j & 1)]; }
++        for (int s = 0; s < t; ++s) {
++            v = (v * 3u) & 0xFFu;
++        }
++        const float d = __half2float(((const half *) (row + 26 * (size_t) nblk))[kb]);
++        return (float) ((int) ((v * 3u) >> 8) - 1) * d;
++    }
++}
++
++// four consecutive outputs at once
++static __device__ __forceinline__ void mwp_store4(float * p, float a, float b, float c, float d) {
++    *(float4 *) p = make_float4(a, b, c, d);
++}
++static __device__ __forceinline__ void mwp_store4(half * p, float a, float b, float c, float d) {
++    const half2 h0 = __floats2half2_rn(a, b), h1 = __floats2half2_rn(c, d);
++    *(uint2 *) p = make_uint2(*(const uint32_t *) &h0, *(const uint32_t *) &h1);
++}
++
++// PQ2_0: one thread per code byte (4 weights)
++template <typename T>
++__global__ void k_mwp_dequant_pq2(const char * __restrict__ w, T * __restrict__ dst, const int K, const size_t row_bytes) {
++    const uint8_t * row = (const uint8_t *) w + (size_t) blockIdx.x * row_bytes;
++    T * out = dst + (size_t) blockIdx.x * K;
++    for (int bi = threadIdx.x; bi < (K >> 2); bi += blockDim.x) {
++        const uint32_t byte = row[bi];
++        const float d = __half2float(((const half *) (row + (K >> 2)))[bi >> 5]);
++        mwp_store4(out + 4 * bi, ((int) ( byte       & 3) - 1) * d, ((int) ((byte >> 2) & 3) - 1) * d,
++                                 ((int) ((byte >> 4) & 3) - 1) * d, ((int) ((byte >> 6) & 3) - 1) * d);
++    }
++}
++
++// PTQ1_0: one thread per (block, group g): same element sets as the decode kernel
++template <typename T>
++__global__ void k_mwp_dequant_ptq(const char * __restrict__ w, T * __restrict__ dst, const int K, const size_t row_bytes) {
++    const uint8_t * row = (const uint8_t *) w + (size_t) blockIdx.x * row_bytes;
++    T * out = dst + (size_t) blockIdx.x * K;
++    const int nblk = K >> 7;
++    for (int u = threadIdx.x; u < nblk * 4; u += blockDim.x) {
++        const int kb = u >> 2, g = u & 3;
++        T * o = out + (size_t) kb * 128;
++        const float d = __half2float(((const half *) (row + 26 * (size_t) nblk))[kb]);
++        {
++            const uint32_t wa = ((const uint32_t *) (row + kb * 16))[g];
++            uint32_t vlo = wa & 0x00FF00FFu, vhi = (wa >> 8) & 0x00FF00FFu;
++#pragma unroll
++            for (int t = 0; t < 5; ++t) {
++                const uint32_t mlo = vlo + vlo + vlo, mhi = vhi + vhi + vhi;
++                vlo = mlo & 0x00FF00FFu; vhi = mhi & 0x00FF00FFu;
++                mwp_store4(o + 16 * t + 4 * g, ((int) ((mlo >> 8) & 3) - 1) * d, ((int) ((mhi >> 8) & 3) - 1) * d,
++                                               ((int) ((mlo >> 24) & 3) - 1) * d, ((int) ((mhi >> 24) & 3) - 1) * d);
++            }
++        }
++        if (g < 2) {
++            const uint32_t wb = ((const uint32_t *) (row + 16 * (size_t) nblk + kb * 8))[g];
++            uint32_t vlo = wb & 0x00FF00FFu, vhi = (wb >> 8) & 0x00FF00FFu;
++#pragma unroll
++            for (int t = 0; t < 5; ++t) {
++                const uint32_t mlo = vlo + vlo + vlo, mhi = vhi + vhi + vhi;
++                vlo = mlo & 0x00FF00FFu; vhi = mhi & 0x00FF00FFu;
++                mwp_store4(o + 80 + 8 * t + 4 * g, ((int) ((mlo >> 8) & 3) - 1) * d, ((int) ((mhi >> 8) & 3) - 1) * d,
++                                                   ((int) ((mlo >> 24) & 3) - 1) * d, ((int) ((mhi >> 24) & 3) - 1) * d);
++            }
++        } else {
++            uint32_t v = row[24 * (size_t) nblk + kb * 2 + (g - 2)];
++#pragma unroll
++            for (int t = 0; t < 4; ++t) {
++                const uint32_t m = v + v + v;
++                v = m & 0xFFu;
++                o[120 + 2 * t + (g - 2)] = mwp_from_float<T>(((int) ((m >> 8) & 3) - 1) * d);
++            }
++        }
++    }
++}
++
++template <typename T>
++static void mwp_dequant(const ggml_tensor * src0, T * dst, cudaStream_t stream) {
++    if (src0->type == GGML_TYPE_PTQ1_0) {
++        k_mwp_dequant_ptq<T><<<(unsigned) src0->ne[1], 128, 0, stream>>>((const char *) src0->data, dst, (int) src0->ne[0], src0->nb[1]);
++    } else {
++        k_mwp_dequant_pq2<T><<<(unsigned) src0->ne[1], 256, 0, stream>>>((const char *) src0->data, dst, (int) src0->ne[0], src0->nb[1]);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++void ggml_cuda_mwp_to_f32(const ggml_tensor * src0, float * dst, cudaStream_t stream) { mwp_dequant<float>(src0, dst, stream); }
++void ggml_cuda_mwp_to_f16(const ggml_tensor * src0, half  * dst, cudaStream_t stream) { mwp_dequant<half >(src0, dst, stream); }
++
++template <bool PTQ>
++__global__ void k_mwp_get_rows(const char * __restrict__ w, const char * __restrict__ ids, float * __restrict__ dst, const int K,
++        const size_t row_bytes, const int64_t ne10, const int64_t ne11, const size_t nb10, const size_t nb11, const size_t nb12,
++        const size_t dnb1, const size_t dnb2, const size_t dnb3) {
++    const int64_t t = blockIdx.x;                 // linear index over (i10, i11, i12)
++    const int64_t i10 = t % ne10, i11 = (t / ne10) % ne11, i12 = t / (ne10 * ne11);
++    const int32_t id = *(const int32_t *) (ids + i10 * nb10 + i11 * nb11 + i12 * nb12);
++    const uint8_t * row = (const uint8_t *) w + (size_t) id * row_bytes;
++    float * out = (float *) ((char *) dst + i10 * dnb1 + i11 * dnb2 + i12 * dnb3);
++    const int nblk = K >> 7;
++    for (int e = threadIdx.x; e < K; e += blockDim.x) {
++        out[e] = mwp_elem<PTQ>(row, K, nblk, e);
++    }
++}
++
++bool ggml_cuda_mwp_get_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * src0 = dst->src[0];
++    const ggml_tensor * src1 = dst->src[1];
++    if (!ggml_cuda_mwp_is_planar(src0)) {
++        return false;
++    }
++    GGML_ASSERT(dst->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_I32);
++    const int64_t n = src1->ne[0] * src1->ne[1] * src1->ne[2];
++    if (src0->type == GGML_TYPE_PTQ1_0) {
++        k_mwp_get_rows<true ><<<(unsigned) n, 256, 0, ctx.stream()>>>((const char *) src0->data, (const char *) src1->data, (float *) dst->data,
++                (int) src0->ne[0], src0->nb[1], src1->ne[0], src1->ne[1], src1->nb[0], src1->nb[1], src1->nb[2], dst->nb[1], dst->nb[2], dst->nb[3]);
++    } else {
++        k_mwp_get_rows<false><<<(unsigned) n, 256, 0, ctx.stream()>>>((const char *) src0->data, (const char *) src1->data, (float *) dst->data,
++                (int) src0->ne[0], src0->nb[1], src1->ne[0], src1->ne[1], src1->nb[0], src1->nb[1], src1->nb[2], dst->nb[1], dst->nb[2], dst->nb[3]);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    return true;
++}
+diff --git a/ggml/src/ggml-cuda/maxwell-planar.cuh b/ggml/src/ggml-cuda/maxwell-planar.cuh
+new file mode 100644
+index 000000000..e1c880960
+--- /dev/null
++++ b/ggml/src/ggml-cuda/maxwell-planar.cuh
+@@ -0,0 +1,47 @@
++#pragma once
++
++// [maxwell-opt] row-planar weight layouts and FP32-FMA decode kernels for sm_5x (Tesla M10/M60, no dp4a).
++//
++// Stock PQ2_0 (34-byte) and PTQ1_0 (28-byte) blocks are only 2-byte aligned, which limits a mat-vec kernel to narrow weight
++// loads, and decoding them through the emulated dp4a costs most of the memory bandwidth. On devices with cc < 6.1 each
++// weight tensor of these two types is rewritten once, in place and row by row, into a row-planar layout:
++//
++//   PQ2_0 : [ qs plane: K/4 bytes ][ d plane: K/128 half ]
++//   PTQ1_0: [ region-1 plane: 16 B/block ][ region-2 plane: 8 B/block ][ qh plane: 2 B/block ][ d plane: 2 B/block ]
++//
++// (same bytes per row as before). A FP32 kernel then reads the activation column directly, without Q8_1 quantization.
++// Only tensors of these two types on cc < 6.1 devices are ever touched; tensor->extra marks a repacked tensor. Every raw
++// access path (get_tensor, cpy_tensor, ...) restores the stock layout first, so the layout stays an internal detail of the
++// CUDA buffer. OLLAMA_MAXWELL_OPT=0 disables all of it.
++
++#include "common.cuh"
++
++extern char ggml_cuda_mwp_tag;
++
++static inline bool ggml_cuda_mwp_type(ggml_type t) {
++    return t == GGML_TYPE_PQ2_0 || t == GGML_TYPE_PTQ1_0;
++}
++
++static inline bool ggml_cuda_mwp_is_planar(const ggml_tensor * t) {
++    return ggml_cuda_mwp_type(t->type) && t->extra == (void *) &ggml_cuda_mwp_tag;
++}
++
++bool ggml_cuda_maxwell_opt_enabled();
++
++// 2D weight of one of the two types in a CUDA device buffer, aligned rows, device cc < 6.1
++bool ggml_cuda_mwp_eligible(const ggml_tensor * t, int cc);
++
++// stock <-> planar, in place, row local, stream ordered; they set / clear tensor->extra
++void ggml_cuda_mwp_repack(ggml_tensor * t, cudaStream_t stream);
++void ggml_cuda_mwp_unrepack(ggml_tensor * t, cudaStream_t stream);
++
++// planar src0, one F32 column in src1, F32 dst; returns false when the call is not covered (caller falls back)
++bool ggml_cuda_mwp_mul_mat_vec(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1,
++        ggml_tensor * dst, const ggml_cuda_mm_fusion_args_device * fusion);
++
++// contiguous F32/F16 dequantization of a planar tensor ([rows][K])
++void ggml_cuda_mwp_to_f32(const ggml_tensor * src0, float * dst, cudaStream_t stream);
++void ggml_cuda_mwp_to_f16(const ggml_tensor * src0, half  * dst, cudaStream_t stream);
++
++// GET_ROWS on a planar tensor (F32 destination)
++bool ggml_cuda_mwp_get_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index a19031109..3c9a26a5b 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -3,6 +3,7 @@
+ #include "quantize.cuh"
+ #include "unary.cuh"
+ #include "vecdotq.cuh"
++#include "maxwell-planar.cuh"
+ 
+ #include <cstdint>
+ #include <type_traits>
+@@ -1647,6 +1648,15 @@ void ggml_cuda_mul_mat_vec_q(
+         fusion_local.glu_limit = fusion->glu_limit;
+     }
+ 
++    // [maxwell-opt] repacked PQ2_0 weight (sm_5x): FP32 decode kernel, no activation quantization
++    if (ggml_cuda_mwp_is_planar(src0)) {
++        GGML_ASSERT(!ids);
++        if (ggml_cuda_mwp_mul_mat_vec(ctx, src0, src1, dst, &fusion_local)) {
++            return;
++        }
++        GGML_ABORT("repacked PQ2_0 tensor reached the MMVQ path with an unsupported shape");
++    }
++
+     // If src0 is a temporary compute buffer, clear any potential padding.
+     if (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) {
+         const size_t size_data  = ggml_nbytes(src0);

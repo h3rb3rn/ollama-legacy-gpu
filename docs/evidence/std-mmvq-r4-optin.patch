@@ -1,0 +1,93 @@
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 196280145..fa2679267 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -480,6 +480,19 @@ static constexpr __device__ int get_mmvq_mmid_max_batch_for_device() {
+ #endif
+ }
+ 
++// [maxwell-opt 020] OPT-IN (GGML_CUDA_MWP_STD_R4=1): standard quantisations take four rows per block with four warps for one column
++// on cc < 6.1. Every thread keeps the accumulation order of the two-row kernel, so the output is bit-identical.
++static constexpr __host__ __device__ bool mmvq_maxwell_std_r4_type(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_Q4_0: case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_0: case GGML_TYPE_Q5_1: case GGML_TYPE_Q8_0:
++        case GGML_TYPE_MXFP4: case GGML_TYPE_IQ4_NL: case GGML_TYPE_IQ4_XS:
++        case GGML_TYPE_Q2_K: case GGML_TYPE_Q3_K: case GGML_TYPE_Q4_K: case GGML_TYPE_Q5_K: case GGML_TYPE_Q6_K:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_dst, mmvq_parameter_table_id table_id, bool small_k = false, bool halve_iters = false) {
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_MAXWELL) {
+         // [bonsai] PTQ1_0: four lanes share a 128-block, so 8 blocks per warp iteration; one warp keeps every lane busy for K = 1024*n
+@@ -490,6 +503,9 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
+         if (table_id == MMVQ_PARAMETERS_MAXWELL && type == GGML_TYPE_PQ2_0 && ncols_dst == 1 && halve_iters) {
+             return 1;
+         }
++        if (table_id == MMVQ_PARAMETERS_MAXWELL && mmvq_maxwell_std_r4_type(type) && ncols_dst == 1 && halve_iters) {
++            return 4;
++        }
+         switch (ncols_dst) {
+             case 1:
+             case 2:
+@@ -653,7 +669,7 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
+     }
+ }
+ 
+-static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
++static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1, bool halve_iters = false) {
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_MAXWELL || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
+         switch (ncols_dst) {
+             case 1:
+@@ -670,6 +686,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
+                     if (type == GGML_TYPE_PQ2_0 && nwarps == 1) {
+                         return 4;   // [maxwell-opt 017] R=4, 1 warp: 40 blocks at K=5120 split evenly into 5 trips of 8
+                     }
++                    if (halve_iters && mmvq_maxwell_std_r4_type(type)) {
++                        return 4;   // [maxwell-opt 020] R=4 for the standard types (opt-in)
++                    }
+                     return 2;   // [maxwell-opt] activation loads dominate on cc < 6.1: share them between two rows (bit-identical)
+                 }
+                 return (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_RDNA1) && mmvq_two_rows_ncols1(type) ? 2 : 1;
+@@ -742,7 +761,7 @@ static __global__ void mul_mat_vec_q(
+     constexpr int vdr = get_vdr_mmvq(type);
+     constexpr mmvq_parameter_table_id table_id = get_device_table_id();
+     constexpr int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters);
+-    constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
++    constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps, halve_iters);
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+ 
+     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+@@ -1141,7 +1160,7 @@ static std::pair<dim3, dim3> calc_launch_params(
+         const int ncols_dst, const int nrows_x, const int nchannels_dst, const int nsamples_or_ntokens,
+         const int warp_size, const mmvq_parameter_table_id table_id, const bool small_k = false, const bool halve_iters = false) {
+     const int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters);
+-    const int rpb = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
++    const int rpb = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps, halve_iters);
+     const int64_t nblocks = (nrows_x + rpb - 1) / rpb;
+     const dim3 block_nums(nblocks, nchannels_dst, nsamples_or_ntokens);
+     const dim3 block_dims(warp_size, nwarps, 1);
+@@ -1289,7 +1308,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
+                 const char * env = getenv("GGML_CUDA_MWP_PQ2_R4");
+                 return !(env && env[0] == '0');
+             }();
+-            return type == GGML_TYPE_PQ2_0 && pq2_r4;
++            static const bool std_r4 = [] {
++                const char * env = getenv("GGML_CUDA_MWP_STD_R4");
++                return env && env[0] == '1';
++            }();
++            return (type == GGML_TYPE_PQ2_0 && pq2_r4) || (mmvq_maxwell_std_r4_type(type) && std_r4);
+         }
+         if (table_id != MMVQ_PARAMETERS_GB10) {
+             return false;
+@@ -1331,7 +1354,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
+                 constexpr bool c_small_k = decltype(small_k_tag)::value;
+                 // Types the table does not promote would compile a second, identical kernel.
+                 constexpr bool c_promoted =
+-                    type == GGML_TYPE_PQ2_0 ||
++                    type == GGML_TYPE_PQ2_0 || mmvq_maxwell_std_r4_type(type) ||
+                     calc_nwarps(type, c_ncols_dst, MMVQ_PARAMETERS_GB10, false, true) !=
+                     calc_nwarps(type, c_ncols_dst, MMVQ_PARAMETERS_GB10, false, false);
+ 

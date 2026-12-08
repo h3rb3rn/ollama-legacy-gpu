@@ -40,6 +40,10 @@ Go (Ollama):
   request wins; a value from the model manifest is capped to the variable
   (0 = MTP off); with neither, the variable is the default. Test:
   `TestDraftNumPredictServerDefault`.
+- `patch-ollama-rpc.py` – `OLLAMA_RPC_SERVERS`: adds `--rpc` to the model launch and returns from `selectGPUPool`
+  before the fast-pool decision (`--main-gpu`, layout cache and fast pool count local CUDA devices only). Runs after
+  `patch-ollama-dynamic-pool.py`; `cuda12-maxwell` only, together with `-DGGML_RPC=ON` and `rpc-seed-cache`
+  ([RPC-POOL.md](RPC-POOL.md)).
 
 llama.cpp:
 
@@ -58,14 +62,17 @@ llama.cpp:
 - `patch-llama-kolibri1.py` – applies `patches/kolibri1/kolibri1-llama.cpp.patch` (runtime part of the patch from
   `Hob-forge/Kolibri-1-GGUF`, MIT): gating mode `SIGMOID_LOGIT_ADD`, model graph, tokenizer type `kolibri1`. Without the patch
   no Kolibri-1 GGUF loads. The script touches `src/CMakeLists.txt` so that the `models/*.cpp` glob is re-evaluated.
+- `patch-llama-jev-decision.py` – decision model type `jev` for the `/v1/systemone` server (`autotrust/JEV`, `Atlas3D/JEV-27B-VL-GGUF`): without it
+  a GGUF with `<arch>.decision.type = jev` fails with `unsupported decision model type: jev`. Ported by hand from `llama.cpp-jev.patch`
+  (server part only); model independent, verbalizer ids, biases and temperatures come from the GGUF keys `<arch>.decision.*`.
 - `patch-llama-jinja-tojson.py` – `tojson` compatibility.
 - `patch-llama-cuda-graphs-legacy.py` – opt-in for CUDA graphs on CC < 7.0.
 
 ## Which patches each image gets
 
-| Patch | cuda11-legacy | cuda12-maxwell | cuda13-rtx |
+| Patch | cuda11-kepler | cuda12-maxwell | cuda13-ampere |
 | --- | --- | --- | --- |
-| tier-fitting, fit-nextn, input-gpu, pipeline-parallel, vmm-peer-access, kolibri1, jinja-tojson | yes | yes | yes |
+| tier-fitting, fit-nextn, input-gpu, pipeline-parallel, vmm-peer-access, kolibri1, jev-decision, jinja-tojson | yes | yes | yes |
 | fa, dynamic-pool, batch | yes | yes | yes |
 | discovery, mtp-default | no | yes | yes |
 | cuda-graphs-legacy | no | yes | no |
@@ -101,6 +108,7 @@ llama.cpp:
 | `OLLAMA_FORCE_GPU_LAYERS` | `1` = greedy fill: fill GPUs in descending CUDA index order, only as many as needed; replaces the fit | off |
 | `OLLAMA_LAYER_OVERHEAD_SCALE` | factor on the weights per layer in the greedy fill (reserve for compute buffers and KV), 1.0–5.0 | adaptive |
 | `LLAMA_ARG_FIT_TARGET` | fit reserve per GPU in MiB (llama.cpp variable) | upstream (~2 GiB) |
+| `OLLAMA_RPC_SERVERS` | `host:port` list of `rpc-server` instances on other hosts whose GPUs join this instance's pool (`cuda12-maxwell` only; [RPC-POOL.md](RPC-POOL.md)) | off |
 | `OLLAMA_BACKEND_URLS` | comma-separated backends for prefix-affinity routing in `ollama-proxy.py` (`scripts/prefix_router.py`); needs the proxy to run | off |
 
 `LLAMA_ARG_FIT_TARGET` is upstream; the fork recommends `256` because, with the embedding in VRAM,

@@ -35,15 +35,15 @@ build_cuda12() {
 }
 
 build_cuda11() {
-  echo "=== Building cuda11-legacy ($VERSION) ==="
+  echo "=== Building cuda11-kepler ($VERSION) ==="
   docker build \
-    -f dockerfiles/Dockerfile.cuda11-legacy \
+    -f dockerfiles/Dockerfile.cuda11-kepler \
     --build-arg OLLAMA_VERSION="$VERSION" \
     --build-arg JOBS="$JOBS" \
-    -t "${REGISTRY}:cuda11-legacy-${SHORT}" \
-    -t "${REGISTRY}:cuda11-legacy-latest" \
+    -t "${REGISTRY}:cuda11-kepler-${SHORT}" \
+    -t "${REGISTRY}:cuda11-kepler-latest" \
     .
-  echo "✓ cuda11-legacy-${SHORT} done"
+  echo "✓ cuda11-kepler-${SHORT} done"
 }
 
 case "$TARGET" in

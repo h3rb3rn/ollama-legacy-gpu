@@ -326,3 +326,18 @@ unit-tested, not calibrated against a known-bad change). One model, one GPU type
   Ollama containers) can deviate.
 - Prefill and decode at very long context (> 32k) for models other than Kolibri-1, other models and parallel requests are not measured.
 - The cause of the remaining CPU binding of the main thread on Maxwell is not fully understood (no profiling).
+
+## Operations changes on 2026-11-30 (Bonsai test image `bonsai25-test8`)
+
+- **Batch 512 on N02-M60 (4x Tesla M60, test override):** `LLAMA_ARG_BATCH/UBATCH`, `OLLAMA_MAX_BATCH_SIZE`, `OLLAMA_NUM_BATCH` 64 -> 512.
+  Ollama end to end, prompt of 2232 tokens: Qwen3.8:27b prefill 27.5 -> 49.0 tok/s (+78 %), Bonsai PQ2_0 39.6 -> 49.4 tok/s (+25 %),
+  decode unchanged (5.89 / 10.37 tok/s), no out-of-memory error. Apply the same values to the production compose file when the
+  production image replaces the test override.
+- **`OLLAMA_SCHED_SPREAD=false` on `ollama-m10` (N04):** no effect on the placement. `qwen3.5:9b` stays spread over all four M10 chips because the
+  llama.cpp fit step distributes layers over every visible device (`CUDA_VISIBLE_DEVICES` lists all four). The 9B model does not
+  fit on one 8 GB chip at context 262144 (5.3 GB weights, 2.3 GB KV, ~1 GB compute buffer), so two chips is the minimum anyway. Setting
+  `OLLAMA_FORCE_GPU_LAYERS=1` statically packs the small model onto two chips but makes `qwen3.8:27b` fail with a CUDA out-of-memory error
+  on a compute buffer, so it was not kept. `qwen3.8:27b` at context 262144 does not load on the 4x M10 pool with the original configuration
+  either. The original configuration is restored.
+- **ECC on the N04 Tesla M60 (GPU 4 and 5):** switched to "Disabled" (pending). A GPU reset is refused while the driver is loaded, so the
+  change takes effect at the next reboot of the host. Expect about 6-12 % more usable memory and bandwidth on these two GPUs.

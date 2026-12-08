@@ -1,0 +1,49 @@
+diff --git a/common/common.h b/common/common.h
+index a8e89ed2d..9716ee940 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -17,6 +17,7 @@
+ #include <vector>
+ #include <map>
+ #include <algorithm>
++#include <cstdlib>
+ #include <filesystem>
+ #include <fstream>
+ #include <cstdio>
+@@ -414,8 +415,22 @@ struct common_params_speculative {
+         return synth_len != -1.0 || !synth_rates.empty();
+     }
+ 
++    // a standalone draft model (draft-simple) rolls recurrent targets back from in-VRAM snapshots as well, instead of
++    // copying the whole recurrent state to host memory before every draft round and restoring it on a rejection;
++    // LLAMA_SPEC_DRAFT_RS=0 restores the checkpoint path
++    static bool spec_draft_rs_enabled() {
++        const char * e = getenv("LLAMA_SPEC_DRAFT_RS");
++        return e == nullptr || atoi(e) != 0;
++    }
++
++    bool uses_draft_simple() const {
++        return spec_draft_rs_enabled() && std::any_of(types.begin(), types.end(), [](auto t) {
++            return t == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE;
++        });
++    }
++
+     uint32_t need_n_rs_seq() const {
+-        bool needs_rs_seq = std::any_of(types.begin(), types.end(), [&](auto t) {
++        bool needs_rs_seq = uses_draft_simple() || std::any_of(types.begin(), types.end(), [&](auto t) {
+             return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index b40eb5535..bae0955ad 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -3120,6 +3120,8 @@ common_speculative_init_result::common_speculative_init_result(
+ 
+     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
+     //       the extra memory for small models is likely negligible?
++    // the draft context stays on the checkpoint path: its first batch holds the whole pending prompt, which is longer than
++    // n_rs_seq + 1 tokens, so the snapshots cannot roll back the token the verification batch re-feeds
+     cparams.n_rs_seq  = 0;
+     cparams.ctx_other = ctx_tgt;
+ 

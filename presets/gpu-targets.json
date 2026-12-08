@@ -1,6 +1,6 @@
 {
-  "cuda11-legacy": {
-    "dockerfile": "dockerfiles/Dockerfile.cuda11-legacy",
+  "cuda11-kepler": {
+    "dockerfile": "dockerfiles/Dockerfile.cuda11-kepler",
     "architectures": "37-real;50-real;52-real",
     "flash_attention": "OFF",
     "description": "CUDA 11.8: Kepler K80 and Maxwell",
@@ -15,8 +15,8 @@
     "compute_capabilities": [50, 52, 60, 61, 70, 75, 80, 86, 89, 90],
     "validation_cache_types": ["q8_0", "q4_0"]
   },
-  "cuda13-rtx": {
-    "dockerfile": "dockerfiles/Dockerfile.cuda13-rtx",
+  "cuda13-ampere": {
+    "dockerfile": "dockerfiles/Dockerfile.cuda13-ampere",
     "architectures": "75-real;80-real;86-real;89-real;90-real;100-real;120-real;120-virtual",
     "flash_attention": "ON",
     "description": "CUDA 13: Turing GTX 16/RTX 20 through Blackwell",
