@@ -55,16 +55,16 @@ All changes are applied as patch scripts at build time and fail closed (a moved 
 | **Models stock cannot run** | `phi4:14b`, Kolibri-1 on 12 GPUs, qwen4 QSA attention, RPC pooling of GPUs across hosts | layers 021, 023, `patch-ollama-rpc.py` |
 | **Release engineering** | image classes by architecture (Kepler / Maxwell / Ampere), version tags, SASS-level checks, SHA-pinned rollouts | workflow, [docs/VERSIONING.md](docs/VERSIONING.md) |
 
-## Status (2026-12-07)
+## Status (2026-12-08)
 
 The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The current release is
-**Ollama v0.40.21** (llama.cpp b12973, git tag `v0.40.21`, revision `3eeb446`, GitHub run 47865655412) with `BONSAI=ON` (patch layers 001-023, see [BONSAI.md](BONSAI.md)).
+**Ollama v0.40.21** (llama.cpp b12973, revision `809421e`, git tag `v0.40.21-r2`, GitHub run 48051158362, retag run 48074888639) with `BONSAI=ON` (patch layers 001-023, see [BONSAI.md](BONSAI.md)).
 Images (`ghcr.io/h3rb3rn/ollama-legacy`, digest-pinned on the hosts):
 
 | Class | Version tags | Digest |
 |---|---|---|
-| **Maxwell** `cuda12-maxwell` (Tesla M10/M60 and every other GPU from CC 5.0) | `cuda12-maxwell-0.40.21`, `bonsai-cuda12-maxwell-v0.40.21` | `sha256:e921173b14dca3aa8fa1bcd12a80d2ea811b9861bea0919584f0fa7ea30422e4` |
-| **Ampere** `cuda13-ampere` (Turing to Blackwell; formerly `cuda13-rtx`, old tags are aliases) | `cuda13-ampere-0.40.21`, `bonsai-cuda13-ampere-v0.40.21`, `cuda13-rtx-0.40.21` | `sha256:0f1bac4a2b52030ac43b4f129c0b3c91ba8f7e10f2b2c4d945f68fcff63af139` |
+| **Maxwell** `cuda12-maxwell` (Tesla M10/M60 and every other GPU from CC 5.0) | `cuda12-maxwell-0.40.21`, `bonsai-cuda12-maxwell-v0.40.21` | `sha256:28a9def6db1bc9540d0fcec0ba4cce16ceaf528db4ef60cd8c7afb49c9fa5a8b` |
+| **Ampere** `cuda13-ampere` (Turing to Blackwell; formerly `cuda13-rtx`, old tags are aliases) | `cuda13-ampere-0.40.21`, `bonsai-cuda13-ampere-v0.40.21`, `cuda13-rtx-0.40.21` | `sha256:7a75344728e77342f01ee9a42f08721ac446f84178b5af17a573fa92ade261bb` |
 
 Pull by tag on any host: `docker pull ghcr.io/h3rb3rn/ollama-legacy:cuda12-maxwell-latest` (or `...:cuda12-maxwell-0.40.21`; RTX-only hosts may use `cuda13-ampere-latest`). Fork environment variables and tested settings: see the tables below and [docs/TUNING.md](docs/TUNING.md).
 

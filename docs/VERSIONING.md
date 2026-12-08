@@ -24,7 +24,7 @@ base (fixes, documentation) move on after the tag, so the tag stays at the state
 | `v0.40.0` | `738c694` | Ollama v0.40.0, llama.cpp b11351 | the GitHub Actions candidates of run 37688616665 carry this revision |
 | `v0.40.1` | `b22a75e` | Ollama v0.40.1, llama.cpp b11351 | run 37744806101 (`cuda12-maxwell-0.40.1`); validated on the four N04-RTX instances and N11-M10, observed on N02-M60 |
 | `v0.40.21` | `3eeb446` | Ollama v0.40.21, llama.cpp b12973 | run 47865655412 (`BONSAI=ON`, layers 001-023); classes renamed to Kepler/Maxwell/Ampere; version tags set by retag run 47901490829 |
-| `v0.40.21-r2` | (filled in after the build) | Ollama v0.40.21, llama.cpp b12973 | same Ollama base, adds `OLLAMA_PERF_PROFILE`, documentation and README; rebuild moves the `<variant>-0.40.21` tags |
+| `v0.40.21-r2` | `809421e` (run 48051158362; maxwell `sha256:28a9def6…a5a8b`, ampere `sha256:7a753447…261bb`) | Ollama v0.40.21, llama.cpp b12973 | same Ollama base, adds `OLLAMA_PERF_PROFILE`, documentation and README; rebuild moves the `<variant>-0.40.21` tags |
 | `v0.40.19` | `b465da5` | Ollama v0.40.19, llama.cpp b12734 | run 47023499425 (`BONSAI=ON`, layers 001-021); version tags set by retag run 47114537633; validated against stock 0.40.19 on M10, M60 and RTX 2060 and rolled out to N11, N04, N02, N06 |
 
 Not tagged: the bases v0.31.x and v0.32.0–v0.32.14, for which images exist in the registry but the history has no commit that identifies
