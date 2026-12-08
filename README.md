@@ -4,6 +4,57 @@ Ollama runtime and Docker builds for NVIDIA legacy and current GPUs (Maxwell to 
 with optional native integration of the [Prism Bonsai demo](https://github.com/PrismML-Eng/Bonsai-demo)
 and [Ternary-Bonsai-2-27B-gguf](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf).
 
+## Performance at a glance
+
+Measured against **stock Ollama 0.40.21** on the same hardware, same models, same llama.cpp (b12973). Full tables and method:
+[docs/MEASUREMENT-2026-12-08-performance-matrix.md](docs/MEASUREMENT-2026-12-08-performance-matrix.md).
+
+### Maxwell: Tesla M10 / M60 (image class `cuda12-maxwell`)
+
+| Model (GPUs) | Stock | **Fork** | **Fork + opt-in wide kernel** | Gain |
+|---|---:|---:|---:|---:|
+| qwen3.5:9b (1x M10) | 4.5 tok/s | **8.3** | **10.5** | **+133 %** |
+| qwen3.6:35b MoE (4x M10) | 9.2 | **15.2** | **19.4** | **+111 %** |
+| qwen4:35b-a3b MoE (4x M10) | 4.6 | **11.9** | **15.1** | **+228 %** |
+| gpt-oss:20b (2x M10) ¹ | 5.9 | **10.6** | 10.5 | **+80 %** |
+| qwen3.8:27b dense (4x M10) | 1.3 | **2.8** | 2.9 | **+123 %** |
+| gpt-oss:20b (Tesla M60) | | | | **+47 % decode, +19 % prefill** |
+
+Decode tok/s, greedy, one run per cell. "Fork" needs no opt-in (dense models are byte-identical to stock; the MoE models match stock in 4 of 5 greedy texts); the wide kernel is `GGML_CUDA_MMVQ_WIDE=1` (Tesla M10 only, small numeric deviation). ¹ measured with MoE-MMQ on, which costs prefill on M10 and is off in the profile. The Tesla M60 row is the new release against stock.
+
+### Ampere / Turing: RTX (image class `cuda13-ampere`)
+
+| Workload | Previous fork image / without the switch | **Now** |
+|---|---:|---:|
+| qwen4 agent workload (OpenCode, 4 parallel prompts, 6 RTX 2060/3060) | 20.2 tok/s | **25.3** (1 instance) / **28.5** (`NUM_PARALLEL=4`) / **31.7** (2 instances) |
+| Decode with GPU-side sampling (`LLAMA_ARG_BACKEND_SAMPLING=1`) | | **+36 %** (RTX 2060) |
+| Bonsai PTQ1_0 27B ternary model | | **+29 %** (RTX 3060), **+13 %** (RTX 2060) |
+
+### One switch for all of it: `OLLAMA_PERF_PROFILE=max`
+
+Set this one variable and the entrypoint picks the measured best settings for the GPUs it sees (never overriding what you set):
+
+| GPUs | Switches |
+|---|---|
+| Tesla M10 (CC 5.0) | CUDA graphs on (+65 % MoE decode, bit-identical), wide K-quant kernel (+27 %), GPU-side sampling |
+| Tesla M60 (CC 5.2) | CUDA graphs on, MoE-MMQ (prefill 1.8x), GPU-side sampling |
+| RTX (CC 7.5+) | GPU-side sampling |
+
+## What this fork changes in Ollama
+
+All changes are applied as patch scripts at build time and fail closed (a moved anchor stops the build). Numerically deviating changes are **opt-in**; everything else is bit-identical to stock.
+
+| Area | Modification | Where |
+|---|---|---|
+| **Maxwell kernels** | no-`dp4a` matrix-vector paths: two rows per block (+20 % MoE decode, bit-identical), wide-load K-quant kernels (opt-in), multi-column kernels, MoE-MMQ (opt-in), CUDA graphs on CC < 7.0 (+65 % MoE decode, bit-identical), cuBLAS row slabs for huge output layers | layers 007, 013, 020, 022, `patch-llama-cuda-graphs-legacy.py` |
+| **Bonsai ternary/2-bit models** | `PQ2_0` / `PTQ1_0` tensor types on CPU, Maxwell, Pascal and RTX, with fused prefill GEMMs and decode kernels | layers 001-019 ([BONSAI.md](BONSAI.md)) |
+| **Multi-GPU placement** | greedy layer fill by bandwidth, dynamic GPU pool per model load, tier fitting, up to 12 GPUs per instance, layout cache | `patch-ollama-dynamic-pool.py`, `patch-llama-tier-fitting.py` |
+| **Environment passthrough** | `OLLAMA_NUM_GPU`, `OLLAMA_LOAD_MODE`, `OLLAMA_USE_MLOCK`, `OLLAMA_LLAMA_SERVER_ARGS` reach llama-server (stock drops them) | `patch-ollama-env-passthrough.py` |
+| **Parallel slots** | `OLLAMA_NUM_PARALLEL` defaults to the number of GPUs of the instance | entrypoint |
+| **Sampling and batching** | GPU-side backend sampling, batch size 512 honoured, 2x scheduler hash set | layers 019, 021, `patch-ollama-batch.py` |
+| **Models stock cannot run** | `phi4:14b`, Kolibri-1 on 12 GPUs, qwen4 QSA attention, RPC pooling of GPUs across hosts | layers 021, 023, `patch-ollama-rpc.py` |
+| **Release engineering** | image classes by architecture (Kepler / Maxwell / Ampere), version tags, SASS-level checks, SHA-pinned rollouts | workflow, [docs/VERSIONING.md](docs/VERSIONING.md) |
+
 ## Status (2026-12-07)
 
 The fork is built on top of an official Ollama release (the patch scripts are applied at build time). The current release is
@@ -44,7 +95,8 @@ Version tags: [docs/VERSIONING.md](docs/VERSIONING.md).
 | `OLLAMA_DRAFT_NUM_PREDICT` | server-wide default **and upper bound** for `draft_num_predict`, also for the model manifest (the registry's `draft_num_predict 2`); a request value wins; `0` disables MTP (default 0 via gpu-detect; avoids the Maxwell cuBLAS race) |
 | `OLLAMA_UNSUPPORTED_GPU` | `mask` (default), `fail`, `ignore` for GPUs not in the image's `CUDA_ARCHS` |
 | `OLLAMA_ALLOW_UNKNOWN_CC` | explicitly allow unknown compute capabilities |
-| `GGML_CUDA_GRAPHS_LEGACY` | opt-in CUDA graphs on CC < 7.0 |
+| `GGML_CUDA_GRAPHS_LEGACY` | opt-in CUDA graphs on CC < 7.0; bit-identical, +65 % MoE decode on 4x Tesla M10 (qwen3.6:35b 9.2 -> 15.2 tok/s) |
+| `OLLAMA_PERF_PROFILE` | `max` sets the measured best switches for the GPUs of the instance (graphs, wide kernel on M10, MoE-MMQ on M60, backend sampling); never overrides a variable you set; unset = unchanged |
 | `LLAMA_PIPELINE_PARALLEL` | `0` disables llama.cpp pipeline parallelism (multi-GPU layer split): saves pinned host RAM (4× input buffers) and ~100 MiB VRAM per GPU; no gain on Maxwell, +7 % decode / ~+20 % prefill on the RTX pool |
 | `LLAMA_INPUT_LAYER_GPU` | `0` restores upstream CPU placement of the embedding |
 | `OLLAMA_FORCE_GPU_LAYERS` | `1` replaces the fit by a greedy fill (highest CUDA index first, as few GPUs as needed); Kolibri-1 Q4_K_M uses 8 of 12 Tesla M60 |
@@ -56,7 +108,8 @@ Version tags: [docs/VERSIONING.md](docs/VERSIONING.md).
 | `OLLAMA_USE_MLOCK` | `1` = `OLLAMA_LOAD_MODE=mmap+mlock` (unless the model must not use mmap) |
 | `OLLAMA_NUM_GPU` | layers on the GPU when the request does not set `num_gpu` (`0` = CPU only) |
 | `OLLAMA_LLAMA_SERVER_ARGS` | extra llama-server command line arguments, split on whitespace and appended last (e.g. `--no-op-offload`) |
-| `GGML_CUDA_MMVQ_WIDE` | opt-in wide-load K-quant matrix-vector kernels for sm_50/52 (layer 022): `qwen4` on 4x Tesla M10 11.8 -> 15.2 tok/s decode |
+| `GGML_CUDA_MMVQ_WIDE` | opt-in wide-load K-quant matrix-vector kernels (layer 022): `qwen4` on 4x Tesla M10 11.9 -> 15.1 tok/s, qwen3.6:35b 15.2 -> 19.4; **Tesla M10 only**, on Tesla M60 it costs 6 % decode |
+| `GGML_CUDA_MMQ_MOE_MAXWELL` | opt-in MoE integer matmul for CC < 6.1 (layer 020): prefill 1.8x on Tesla M60, **off on Tesla M10** (prefill -57 % qwen3.6, -60 % gpt-oss) |
 | `LLAMA_QSA_GATHER` | opt-in gather branch of the QSA sparse attention (layer 023); neutral on RTX, 5 % slower than the wide kernel alone on M10 with f16 KV, off by default |
 | `OLLAMA_RPC_SERVERS` | comma-separated `host:port` of llama.cpp `rpc-server` instances on other hosts; their GPUs join the pool of this instance, so a model larger than one host's VRAM can load (`cuda12-maxwell` only, PoC, see [docs/RPC-POOL.md](docs/RPC-POOL.md)); unset = unchanged |
 | `OLLAMA_BACKEND_URLS` | comma-separated Ollama URLs; the proxy then sends a request to the backend holding the longest shared prompt prefix (first URL = primary). Needs the proxy (`OLLAMA_AUTO_OPTIMIZE=1`); unset = unchanged |

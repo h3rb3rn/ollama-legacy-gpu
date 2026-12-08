@@ -102,6 +102,39 @@ if [[ -z "${OLLAMA_NUM_PARALLEL:-}" ]]; then
     fi
 fi
 
+# ── Performance profile (opt-in): OLLAMA_PERF_PROFILE=max ────────────────────
+# Sets the measured best fork switches for the GPUs of this instance, but never overrides a variable the operator set.
+# Measurements 2026-12-07/08 (docs/MEASUREMENT-2026-12-08-performance-matrix.md):
+#   * cc < 7.0:            GGML_CUDA_GRAPHS_LEGACY=1  (bit-identical; qwen3.6:35b MoE decode 9.2 -> 15.2 tok/s on 4x Tesla M10)
+#   * all GPUs cc 5.0 (Tesla M10): GGML_CUDA_MMVQ_WIDE=1 (+27 % decode on K-quants, tiny numeric deviation), MoE-MMQ stays off (prefill -57 %)
+#   * all GPUs cc 5.2 (Tesla M60): GGML_CUDA_MMQ_MOE_MAXWELL=1 (prefill 1.8x), the wide kernel stays off (decode -6 %)
+#   * every GPU:           LLAMA_ARG_BACKEND_SAMPLING=1 (+17 % M60, +36 % RTX 2060 decode; seeded temperature > 0 sampling differs from stock)
+# Mixed Maxwell instances (cc 5.0 and 5.2 together) get no Maxwell-specific switch. Unset OLLAMA_PERF_PROFILE = stock-equivalent behaviour.
+if [[ "${OLLAMA_PERF_PROFILE:-}" == "max" ]]; then
+    _cc_list="${OLLAMA_PERF_PROFILE_CC:-}"
+    if [[ -z "$_cc_list" ]] && command -v nvidia-smi >/dev/null 2>&1; then
+        _cc_list=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | tr -d ' ' | paste -sd, - || true)
+    fi
+    if [[ -n "$_cc_list" ]]; then
+        _all_cc=$(echo "$_cc_list" | tr ',' '\n' | sort -u | paste -sd, -)
+        _min_cc=$(echo "$_cc_list" | tr ',' '\n' | sort -n | head -1)
+        _applied=""
+        _set_default() { if [[ -z "${!1:-}" ]]; then export "$1=$2"; _applied="$_applied $1=$2"; fi; }
+        _set_default LLAMA_ARG_BACKEND_SAMPLING 1
+        if awk -v c="$_min_cc" 'BEGIN{exit !(c < 7.0)}'; then _set_default GGML_CUDA_GRAPHS_LEGACY 1; fi
+        if [[ "$_all_cc" == "5.0" ]]; then
+            _set_default GGML_CUDA_MMVQ_WIDE 1
+            _set_default GGML_CUDA_MMQ_MOE_MAXWELL 0
+        elif [[ "$_all_cc" == "5.2" ]]; then
+            _set_default GGML_CUDA_MMQ_MOE_MAXWELL 1
+            _set_default GGML_CUDA_MMVQ_WIDE 0
+        fi
+        echo "[entrypoint] OLLAMA_PERF_PROFILE=max (compute capability ${_all_cc}):${_applied:- nothing to set}"
+    else
+        echo "[entrypoint] OLLAMA_PERF_PROFILE=max: GPUs not detected, nothing set"
+    fi
+fi
+
 echo "[entrypoint] Effective GPU config:"
 _cvd="${CUDA_VISIBLE_DEVICES:-<not set: all GPUs>}"
 echo "  CUDA_VISIBLE_DEVICES     = ${_cvd:0:60}..."

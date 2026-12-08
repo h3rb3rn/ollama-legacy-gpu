@@ -4,7 +4,15 @@ All notable changes to this fork are documented here.
 
 ---
 
-## [Unreleased] - 2026-12-07
+## [Unreleased] - 2026-12-08
+
+- **`OLLAMA_PERF_PROFILE=max` (entrypoint, opt-in):** sets the measured best switches for the GPUs of the instance: GPU-side sampling everywhere, CUDA graphs on CC < 7.0, wide K-quant kernel on Tesla M10 only, MoE-MMQ on Tesla M60 only; never overrides a variable the operator set (`tests/test_entrypoint_perf_profile.py`).
+- **Measured, documented:** [docs/MEASUREMENT-2026-12-08-performance-matrix.md](docs/MEASUREMENT-2026-12-08-performance-matrix.md): graphs-legacy +65 % MoE decode (bit-identical), patch 013 +20 % (bit-identical), wide kernel +27 % on M10 but -6 % on M60, MoE-MMQ prefill -57 % on M10 / 1.8x on M60, wide-kernel length sweep, lookup speculation (negative on every GPU class), MoE-vs-stock bisection (not isolated yet).
+- **External concepts assessed:** [docs/EXTERNAL-CONCEPTS-2026-12-08.md](docs/EXTERNAL-CONCEPTS-2026-12-08.md) (Gufo, HyperQwen).
+- **Fleet configuration:** Tesla M10 instances run wide on / MoE-MMQ off, Tesla M60 instances MoE-MMQ on / wide off (compose files on N04, N06, N11, N02).
+- **README:** performance at a glance for Maxwell and Ampere, list of the modifications to Ollama.
+
+## [0.40.21] - 2026-12-07
 
 - **Based on Ollama v0.40.21 (llama.cpp b12973):** the Bonsai/Maxwell series 001-021 is ported (b12734 series archived in `docs/evidence/b12734-series/`).
 - **Layer 022 `maxwell-wide-kq-mmvq` (opt-in `GGML_CUDA_MMVQ_WIDE`):** wide-load K-quant matrix-vector kernels for sm_50/52 including multi-column variants; `qwen4` on 4x Tesla M10: decode 11.8 -> 15.2 tok/s (+29 %), prefill unchanged. Evidence: `docs/evidence/maxwell-wide-kq-mmvq-RESULT.md`.
