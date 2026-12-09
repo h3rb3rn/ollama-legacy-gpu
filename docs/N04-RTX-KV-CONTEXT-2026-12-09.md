@@ -32,7 +32,7 @@ Single runs with unique prompts (no prompt-cache hits), `longctx.py`.
 
 ## Reading
 
-* Above the chosen sizes the f16 KV cache (about 20 KiB per 1k tokens per attention layer pair, 10 GiB at 512k) pushes weights to the CPU. The cut-off is where VRAM is full, not a software limit.
+* Above the chosen sizes the f16 KV cache (about 20 KiB per token over the 10 attention layers, 10 GiB at 512k) pushes weights to the CPU. The cut-off is where VRAM is full, not a software limit.
 * q8_0 halves the cache, but the long-context decode drops by about a third on :11434, so it is no substitute for f16 on these cards.
 * :11435 has no headroom left: more context needs more VRAM (replace the GTX 1060 6 GiB or add a GPU).
 * Config files: `llm-studio/worker-rtx/.env.rtx-pool` and `docker-compose.rgtx.yml` in the deployment repository; backups on the host as `*.bak-pre-512k`.
