@@ -36,3 +36,15 @@ Single runs with unique prompts (no prompt-cache hits), `longctx.py`.
 * q8_0 halves the cache, but the long-context decode drops by about a third on :11434, so it is no substitute for f16 on these cards.
 * :11435 has no headroom left: more context needs more VRAM (replace the GTX 1060 6 GiB or add a GPU).
 * Config files: `llm-studio/worker-rtx/.env.rtx-pool` and `docker-compose.rgtx.yml` in the deployment repository; backups on the host as `*.bak-pre-512k`.
+
+## Addendum (same day): final setting
+
+The 384k setting was dropped. Under identical load f16 at 262144 was faster than 393216 on :11434 (69k context: prefill 600 vs 383 tok/s, decode 51.8 vs 42 tok/s; the instances share 4 CPU cores, so concurrent runs on the other instance distort the numbers). Further tests on :11434:
+
+| KV | Context | Short decode | Decode at 69k | Weights on CPU |
+|---|---|---|---|---|
+| f16 | 262144 | 60-64 tok/s | 51.8 tok/s | none |
+| q4_0 | 524288 | 62.4 tok/s | 32.2 tok/s (-38 %) | none |
+| q4_0 | 1048576 | 1.5 tok/s (:11435: 14.7) | not measured | about 13.6 GiB |
+
+Both instances run f16 with 262144 context. :11435 decode collapses to 2-5 tok/s while another instance prefills, because part of its weights sit on the CPU.
