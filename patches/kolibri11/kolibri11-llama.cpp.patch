@@ -1,0 +1,1119 @@
+# Kolibri 1.1 (renamed upstream to Bienenelfe 1.1; GGUF architecture stays `kolibri1`): runtime part of
+# https://github.com/ggml-org/llama.cpp/pull/32891 (MIT, head d7461c9a3efc), ported to llama.cpp b13085.
+# Adds the NVFP4 rounding op, sparse attention, K/V sharing and the dense FFN prefix. Conversion, gguf-py,
+# Metal and test hunks are left out. Applies cleanly with patch -p1. Drop once the PR is part of Ollama's llama.cpp.
+diff --git a/ggml/include/ggml-rpc.h b/ggml/include/ggml-rpc.h
+index 998cdfe..04fe40b 100644
+--- a/ggml/include/ggml-rpc.h
++++ b/ggml/include/ggml-rpc.h
+@@ -8,10 +8,10 @@ extern "C" {
+ 
+ #define RPC_PROTO_MAJOR_VERSION    11
+ #define RPC_PROTO_MINOR_VERSION    0
+-#define RPC_PROTO_PATCH_VERSION    0
++#define RPC_PROTO_PATCH_VERSION    1
+ 
+ #ifdef  __cplusplus
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+ #endif
+ 
+ #define GGML_RPC_MAX_SERVERS       16
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index a223d69..f37606b 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -415,6 +415,7 @@ extern "C" {
+         GGML_OP_DSV4_HC_PRE,
+         GGML_OP_DSV4_HC_POST,
+         GGML_OP_TOP_K_MASK,
++        GGML_OP_ROUND_NVFP4,
+ 
+         GGML_OP_UNARY,
+ 
+@@ -2597,6 +2598,17 @@ extern "C" {
+             struct ggml_tensor  * blocks,
+             struct ggml_tensor  * extra);
+ 
++    // round every group of 16 consecutive values of a row to NVFP4 and back to f32:
++    //   scale = e4m3(max(amax/6, 2^-9)), value = scale*e2m1(x/scale)
++    // both conversions round to nearest even and saturate, like the CUDA __nv_cvt_* intrinsics
++    //
++    // a:   [ne0, ne1, ne2, ne3] f32, ne0 % 16 == 0, contiguous rows
++    // res: [ne0, ne1, ne2, ne3] f32
++    //
++    GGML_API struct ggml_tensor * ggml_round_nvfp4(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * a);
++
+     // custom operators
+ 
+     typedef void (*ggml_custom1_op_t)(struct ggml_tensor * dst , const struct ggml_tensor * a, int ith, int nth, void * userdata);
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 56943f0..2a3cec7 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2263,6 +2263,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+             {
+                 ggml_compute_forward_top_k_mask(params, tensor);
+             } break;
++        case GGML_OP_ROUND_NVFP4:
++            {
++                ggml_compute_forward_round_nvfp4(params, tensor);
++            } break;
+         case GGML_OP_MAP_CUSTOM1:
+             {
+                 ggml_compute_forward_map_custom1(params, tensor);
+@@ -2446,6 +2450,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+         case GGML_OP_DSV4_HC_PRE:
+         case GGML_OP_DSV4_HC_POST:
+         case GGML_OP_TOP_K_MASK:
++        case GGML_OP_ROUND_NVFP4:
+             {
+                 n_tasks = n_threads;
+             } break;
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index d960e94..f8c028e 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -11952,6 +11952,48 @@ void ggml_compute_forward_top_k_mask(
+     }
+ }
+ 
++// ggml_compute_forward_round_nvfp4
++
++// nearest E2M1 value of |x|, ties to even, saturated at 6
++static float round_e2m1(float x) {
++    const float ax = fabsf(x);
++    const float r = ax <= 0.25f ? 0.0f : ax <  0.75f ? 0.5f : ax <= 1.25f ? 1.0f : ax <  1.75f ? 1.5f :
++                    ax <= 2.5f  ? 2.0f : ax <  3.5f  ? 3.0f : ax <= 5.0f  ? 4.0f : 6.0f;
++    return copysignf(r, x);
++}
++
++void ggml_compute_forward_round_nvfp4(
++        const ggml_compute_params * params,
++        ggml_tensor * dst) {
++    const ggml_tensor * src0 = dst->src[0];
++
++    GGML_ASSERT(src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(src0->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
++
++    const int64_t ne0    = src0->ne[0];
++    const int64_t n_rows = ggml_nrows(src0);
++
++    for (int64_t ir = params->ith; ir < n_rows; ir += params->nth) {
++        const int64_t i1 = ir % src0->ne[1];
++        const int64_t i2 = (ir / src0->ne[1]) % src0->ne[2];
++        const int64_t i3 = ir / (src0->ne[1]*src0->ne[2]);
++
++        const float * x = (const float *) ((const char *) src0->data + i1*src0->nb[1] + i2*src0->nb[2] + i3*src0->nb[3]);
++        float       * y = (float       *) ((char       *)  dst->data + i1* dst->nb[1] + i2* dst->nb[2] + i3* dst->nb[3]);
++
++        for (int64_t i0 = 0; i0 < ne0; i0 += 16) {
++            float amax = 0.0f;
++            for (int j = 0; j < 16; ++j) {
++                amax = fmaxf(amax, fabsf(x[i0 + j]));
++            }
++            const float scale = ggml_f8_e4m3_to_fp32(ggml_fp32_to_f8_e4m3(fmaxf(amax / 6.0f, 0.001953125f)));
++            for (int j = 0; j < 16; ++j) {
++                y[i0 + j] = round_e2m1(x[i0 + j] / scale) * scale;
++            }
++        }
++    }
++}
++
+ // ggml_compute_forward_rwkv_wkv7
+ 
+ static void ggml_compute_forward_rwkv_wkv7_f32(
+diff --git a/ggml/src/ggml-cpu/ops.h b/ggml/src/ggml-cpu/ops.h
+index 22017df..5bf8df3 100644
+--- a/ggml/src/ggml-cpu/ops.h
++++ b/ggml/src/ggml-cpu/ops.h
+@@ -109,6 +109,7 @@ void ggml_compute_forward_dsv4_hc_comb(const struct ggml_compute_params * params
+ void ggml_compute_forward_dsv4_hc_pre(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_dsv4_hc_post(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_top_k_mask(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++void ggml_compute_forward_round_nvfp4(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_map_custom1(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_map_custom2(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_map_custom3(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/fattn-mma-f16.cuh b/ggml/src/ggml-cuda/fattn-mma-f16.cuh
+index 2cc3381..c02ce4b 100644
+--- a/ggml/src/ggml-cuda/fattn-mma-f16.cuh
++++ b/ggml/src/ggml-cuda/fattn-mma-f16.cuh
+@@ -1838,7 +1838,9 @@ static constexpr __host__ __device__ bool ggml_cuda_flash_attn_ext_mma_f16_may_u
+     return (DKQ == 512 && DV == 512 && ncols1 == 1 && ncols2 == 8) ||
+            (DKQ == 576 && DV == 512 && ncols1 == 1 && ncols2 == 16) ||
+            (DKQ == 256 && DV == 256 && ncols1 == 1 && ncols2 == 8) ||
+-           (DKQ == 256 && DV == 256 && ncols1 == 8 && ncols2 == 8);
++           (DKQ == 256 && DV == 256 && ncols1 == 8 && ncols2 == 8) ||
++           (DKQ == 128 && DV == 128 && ncols1 == 1 && ncols2 == 8) ||
++           (DKQ == 128 && DV == 128 && ncols1 == 8 && ncols2 == 8);
+ }
+ 
+ template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V>
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index c94ed7c..571e387 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -73,6 +73,7 @@
+ #include "ggml-cuda/fill.cuh"
+ #include "ggml-cuda/lightning-indexer.cuh"
+ #include "ggml-cuda/top-k-mask.cuh"
++#include "ggml-cuda/round-nvfp4.cuh"
+ #include "ggml.h"
+ 
+ #include <algorithm>
+@@ -2962,6 +2963,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+         case GGML_OP_TOP_K_MASK:
+             ggml_cuda_op_top_k_mask(ctx, dst);
+             break;
++        case GGML_OP_ROUND_NVFP4:
++            ggml_cuda_op_round_nvfp4(ctx, dst);
++            break;
+         case GGML_OP_CUSTOM:
+             if (!ggml_cuda_op_internal(ctx, dst)) {
+                 return false;
+@@ -4709,6 +4713,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+ #else
+             return true;
+ #endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++        case GGML_OP_ROUND_NVFP4:
++            return true;
+ 
+         default:
+             return false;
+diff --git a/ggml/src/ggml-cuda/lightning-indexer.cu b/ggml/src/ggml-cuda/lightning-indexer.cu
+index adff1e0..46b88fc 100644
+--- a/ggml/src/ggml-cuda/lightning-indexer.cu
++++ b/ggml/src/ggml-cuda/lightning-indexer.cu
+@@ -501,6 +501,69 @@ static __global__ void lightning_indexer_kernel_tile(
+         );                                                                                  \
+     } else
+ 
++// too few heads for a wmma tile: the tile kernel shares the keys across the tokens of a batch,
++// a batch smaller than a token tile uses the vector kernel
++template <int64_t N_HEAD>
++static void lightning_indexer_few_heads(ggml_backend_cuda_context & ctx,
++        const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * w, const ggml_tensor * m, ggml_tensor * dst) {
++    GGML_TENSOR_LOCALS(size_t,  nbq,  q, nb)
++    GGML_TENSOR_LOCALS(size_t,  nbk,  k, nb)
++    GGML_TENSOR_LOCALS(size_t,  nbw,  w, nb)
++    GGML_TENSOR_LOCALS(int64_t, nem,  m, ne)
++    GGML_TENSOR_LOCALS(size_t,  nbm,  m, nb)
++    GGML_TENSOR_LOCALS(size_t,  nb, dst, nb)
++
++    const int n_batch  = q->ne[2];
++    const int n_stream = q->ne[3];
++    const int n_kv     = k->ne[2];
++
++    const float *   q_d = (const float *)   q->data;
++    const char  *   k_d = (const char  *)   k->data;
++    const float *   w_d = (const float *)   w->data;
++    const half  *   m_d = (const half  *)   m->data;
++    float       * dst_d = (      float *) dst->data;
++
++    if (n_batch >= LIGHTNING_INDEXER_TILE_TOKENS) {
++        constexpr int WARPS_PER_BLOCK = 8;
++        constexpr int K_VECS_PER_BLOCK = 64;
++
++        dim3 block(32, WARPS_PER_BLOCK);
++        int num_kv_blocks = (n_kv + (K_VECS_PER_BLOCK) - 1) / (K_VECS_PER_BLOCK);
++        int num_batch_blocks = (n_batch + LIGHTNING_INDEXER_TILE_TOKENS - 1) / LIGHTNING_INDEXER_TILE_TOKENS;
++        dim3 grid(num_kv_blocks, num_batch_blocks, n_stream);
++
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_F16)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_Q4_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_Q4_1)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_Q5_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_Q5_1)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_Q8_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_F8_E4M3)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_BF16)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, N_HEAD, k, GGML_TYPE_F32)
++        GGML_ABORT("fatal error");
++    } else {
++        constexpr int K_VECS_PER_WARP = 8;
++        constexpr int WARPS_PER_BLOCK = 8;
++        constexpr int K_VECS_PER_BLOCK = K_VECS_PER_WARP * WARPS_PER_BLOCK;
++
++        dim3 block(32, WARPS_PER_BLOCK);
++        int num_kv_blocks = (n_kv + (K_VECS_PER_BLOCK) - 1) / (K_VECS_PER_BLOCK);
++        dim3 grid(num_kv_blocks, n_batch, n_stream);
++
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_F16)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_Q4_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_Q4_1)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_Q5_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_Q5_1)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_Q8_0)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_F8_E4M3)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_BF16)
++        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, N_HEAD, k, GGML_TYPE_F32)
++        GGML_ABORT("fatal error");
++    }
++}
++
+ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * q = dst->src[0];
+     const ggml_tensor * k = dst->src[1];
+@@ -664,46 +727,10 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 16, k, GGML_TYPE_F32)
+             GGML_ABORT("fatal error");
+         }
+-    } else if (n_embd == 128 && n_head == 4 && n_batch >= LIGHTNING_INDEXER_TILE_TOKENS) {
+-        // too few heads for a wmma tile, the tile kernel shares the keys across the tokens
+-        constexpr int WARPS_PER_BLOCK = 8;
+-        constexpr int K_VECS_PER_BLOCK = 64;
+-
+-        dim3 block(32, WARPS_PER_BLOCK);
+-        int num_kv_blocks = (n_kv + (K_VECS_PER_BLOCK) - 1) / (K_VECS_PER_BLOCK);
+-        int num_batch_blocks = (n_batch + LIGHTNING_INDEXER_TILE_TOKENS - 1) / LIGHTNING_INDEXER_TILE_TOKENS;
+-        dim3 grid(num_kv_blocks, num_batch_blocks, n_stream);
+-
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_F16)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_Q4_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_Q4_1)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_Q5_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_Q5_1)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_Q8_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_F8_E4M3)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_BF16)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_tile, 128, 4, k, GGML_TYPE_F32)
+-        GGML_ABORT("fatal error");
+     } else if (n_embd == 128 && n_head == 4) {
+-        // a batch smaller than a token tile, use vector kernel
+-        constexpr int K_VECS_PER_WARP = 8;
+-        constexpr int WARPS_PER_BLOCK = 8;
+-        constexpr int K_VECS_PER_BLOCK = K_VECS_PER_WARP * WARPS_PER_BLOCK;
+-
+-        dim3 block(32, WARPS_PER_BLOCK);
+-        int num_kv_blocks = (n_kv + (K_VECS_PER_BLOCK) - 1) / (K_VECS_PER_BLOCK);
+-        dim3 grid(num_kv_blocks, n_batch, n_stream);
+-
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_F16)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_Q4_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_Q4_1)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_Q5_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_Q5_1)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_Q8_0)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_F8_E4M3)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_BF16)
+-        LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_vec, 128, 4, k, GGML_TYPE_F32)
+-        GGML_ABORT("fatal error");
++        lightning_indexer_few_heads<4>(ctx, q, k, w, m, dst);
++    } else if (n_embd == 128 && n_head == 12) {
++        lightning_indexer_few_heads<12>(ctx, q, k, w, m, dst);
+     } else {
+         GGML_ABORT("fatal error");
+     }
+@@ -732,7 +759,7 @@ bool ggml_cuda_lightning_indexer_supported(int device, const ggml_tensor * dst)
+         return false;
+     }
+ 
+-    if (neq1 != 64 && neq1 != 32 && neq1 != 16 && neq1 != 4) {
++    if (neq1 != 64 && neq1 != 32 && neq1 != 16 && neq1 != 12 && neq1 != 4) {
+         return false;
+     }
+ 
+diff --git a/ggml/src/ggml-cuda/round-nvfp4.cu b/ggml/src/ggml-cuda/round-nvfp4.cu
+new file mode 100644
+index 0000000..2d6468e
+--- /dev/null
++++ b/ggml/src/ggml-cuda/round-nvfp4.cu
+@@ -0,0 +1,111 @@
++#include "round-nvfp4.cuh"
++
++#if CUDART_VERSION >= 12080 && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && \
++        defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
++#define GGML_CUDA_ROUND_NVFP4_NATIVE_AVAILABLE
++#endif
++
++// from Ada Lovelace on, cuda_fp8.h converts to and from E4M3 with the cvt instructions of the GPU
++#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_ADA_LOVELACE
++#define GGML_CUDA_ROUND_E4M3_NATIVE_AVAILABLE
++#endif
++
++// nearest E4M3 value of x > 0, ties to even, saturated at 448
++static __device__ __forceinline__ float round_e4m3(float x) {
++#if defined(GGML_CUDA_ROUND_E4M3_NATIVE_AVAILABLE)
++    return static_cast<float>(__nv_fp8_e4m3(x));
++#else
++    int e;
++    frexpf(x, &e);
++    // spacing of the 3 mantissa bits, subnormals below 2^-6 share the spacing 2^-9
++    const int s = max(e - 4, -9);
++    return fminf(ldexpf(rintf(ldexpf(x, -s)), s), 448.0f);
++#endif
++}
++
++#if !defined(GGML_CUDA_ROUND_NVFP4_NATIVE_AVAILABLE)
++// nearest E2M1 value of x, ties to even, saturated at 6
++static __device__ __forceinline__ float round_e2m1(float x) {
++    const float ax = fabsf(x);
++    const float r = ax <= 0.25f ? 0.0f : ax <  0.75f ? 0.5f : ax <= 1.25f ? 1.0f : ax <  1.75f ? 1.5f :
++                    ax <= 2.5f  ? 2.0f : ax <  3.5f  ? 3.0f : ax <= 5.0f  ? 4.0f : 6.0f;
++    return copysignf(r, x);
++}
++#endif
++
++// one thread per group of 16 values
++static __global__ void round_nvfp4_kernel(
++        const char * src, char * dst, const int64_t n_groups_row, const int64_t ne1, const int64_t ne2, const int64_t n_groups,
++        const size_t nb01, const size_t nb02, const size_t nb03, const size_t nb1, const size_t nb2, const size_t nb3) {
++    const int64_t ig = int64_t(blockIdx.x)*blockDim.x + threadIdx.x;
++    if (ig >= n_groups) {
++        return;
++    }
++
++    const int64_t i0 = (ig % n_groups_row) * 16;
++    const int64_t ir = ig / n_groups_row;
++    const int64_t i1 = ir % ne1;
++    const int64_t i2 = (ir / ne1) % ne2;
++    const int64_t i3 = ir / (ne1*ne2);
++
++    const float * x = (const float *) (src + i1*nb01 + i2*nb02 + i3*nb03) + i0;
++    float       * y = (float       *) (dst + i1*nb1  + i2*nb2  + i3*nb3)  + i0;
++
++    float v[16];
++    float amax = 0.0f;
++#pragma unroll
++    for (int j = 0; j < 16; ++j) {
++        v[j] = x[j];
++        amax = fmaxf(amax, fabsf(v[j]));
++    }
++
++    // IEEE divisions: fast math would move values across the rounding ties
++    const float scale = round_e4m3(fmaxf(__fdiv_rn(amax, 6.0f), 0.001953125f));
++#if defined(GGML_CUDA_ROUND_NVFP4_NATIVE_AVAILABLE)
++#pragma unroll
++    for (int j = 0; j < 16; j += 4) {
++        const __nv_fp4x4_e2m1 q(make_float4(
++            __fdiv_rn(v[j + 0], scale),
++            __fdiv_rn(v[j + 1], scale),
++            __fdiv_rn(v[j + 2], scale),
++            __fdiv_rn(v[j + 3], scale)));
++        const __nv_fp4x2_storage_t q_lo = static_cast<__nv_fp4x2_storage_t>(q.__x);
++        const __nv_fp4x2_storage_t q_hi = static_cast<__nv_fp4x2_storage_t>(q.__x >> 8U);
++        const float2 y_lo = __half22float2(static_cast<__half2>(__nv_cvt_fp4x2_to_halfraw2(q_lo, __NV_E2M1)));
++        const float2 y_hi = __half22float2(static_cast<__half2>(__nv_cvt_fp4x2_to_halfraw2(q_hi, __NV_E2M1)));
++        y[j + 0] = copysignf(y_lo.x * scale, v[j + 0]);
++        y[j + 1] = copysignf(y_lo.y * scale, v[j + 1]);
++        y[j + 2] = copysignf(y_hi.x * scale, v[j + 2]);
++        y[j + 3] = copysignf(y_hi.y * scale, v[j + 3]);
++    }
++#else
++#pragma unroll
++    for (int j = 0; j < 16; ++j) {
++        y[j] = round_e2m1(__fdiv_rn(v[j], scale)) * scale;
++    }
++#endif
++}
++
++#undef GGML_CUDA_ROUND_NVFP4_NATIVE_AVAILABLE
++#undef GGML_CUDA_ROUND_E4M3_NATIVE_AVAILABLE
++
++void ggml_cuda_op_round_nvfp4(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * src0 = dst->src[0];
++
++    GGML_ASSERT(src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(src0->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float));
++    GGML_ASSERT(src0->ne[0] % 16 == 0);
++
++    const int64_t n_groups_row = src0->ne[0] / 16;
++    const int64_t n_groups     = n_groups_row * ggml_nrows(src0);
++    if (n_groups == 0) {
++        return;
++    }
++
++    const int block_size = 256;
++    const int64_t n_blocks = (n_groups + block_size - 1) / block_size;
++
++    round_nvfp4_kernel<<<n_blocks, block_size, 0, ctx.stream()>>>(
++        (const char *) src0->data, (char *) dst->data, n_groups_row, src0->ne[1], src0->ne[2], n_groups,
++        src0->nb[1], src0->nb[2], src0->nb[3], dst->nb[1], dst->nb[2], dst->nb[3]);
++}
+diff --git a/ggml/src/ggml-cuda/round-nvfp4.cuh b/ggml/src/ggml-cuda/round-nvfp4.cuh
+new file mode 100644
+index 0000000..1dae537
+--- /dev/null
++++ b/ggml/src/ggml-cuda/round-nvfp4.cuh
+@@ -0,0 +1,3 @@
++#include "common.cuh"
++
++void ggml_cuda_op_round_nvfp4(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index dff1f31..b845bae 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -1099,6 +1099,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "DSV4_HC_PRE",
+     "DSV4_HC_POST",
+     "TOP_K_MASK",
++    "ROUND_NVFP4",
+ 
+     "UNARY",
+ 
+@@ -1120,7 +1121,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "SIGMOID_BACK",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1216,6 +1217,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "dsv4_hc_pre(x, weights)",
+     "dsv4_hc_post(x, residual, post, comb)",
+     "top_k_mask(mask, top_k, score, blocks, extra)",
++    "round_nvfp4(x)",
+ 
+     "unary(x)",
+ 
+@@ -1237,7 +1239,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sigmoid_back(x)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -6876,6 +6878,23 @@ struct ggml_tensor * ggml_top_k_mask(
+     return result;
+ }
+ 
++// ggml_round_nvfp4
++
++struct ggml_tensor * ggml_round_nvfp4(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * a) {
++    GGML_ASSERT(a->type == GGML_TYPE_F32);
++    GGML_ASSERT(a->nb[0] == ggml_type_size(a->type));
++    GGML_ASSERT(a->ne[0] % 16 == 0);
++
++    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, a->ne);
++
++    result->op     = GGML_OP_ROUND_NVFP4;
++    result->src[0] = a;
++
++    return result;
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+ struct ggml_hash_set ggml_hash_set_new(size_t size) {
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index bc93fe5..f76ee2f 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -356,6 +356,10 @@ struct llama_hparams {
+     uint32_t indexer_top_k     = 0;
+     uint32_t indexer_kpool     = 0; // k-pool size
+     bool     indexer_kpool_select_tail = true;
++
++    // a long context query selects keys only from its indexer_pool_n_blocks best blocks of indexer_pool_block_size consecutive positions
++    uint32_t indexer_pool_block_size = 0;
++    uint32_t indexer_pool_n_blocks   = 0;
+     // head-size slots per cached indexer row, the last one holds the pooled key
+     uint32_t indexer_kpool_row = 3;
+     // pools are consecutive cells in sequence order, not runs of consecutive positions
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 80742ed..5a06ba4 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3191,6 +3191,10 @@ uint32_t llama_kv_cache_context::get_n_kv_rows() const {
+     return n_kv_rows;
+ }
+ 
++const llama_kv_cells & llama_kv_cache_context::get_cells(llama_seq_id seq_id) const {
++    return kv->get_cells(seq_id);
++}
++
+ ggml_type llama_kv_cache_context::type_k() const {
+     return kv->type_k();
+ }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index acff46e..a0f2a0b 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -432,6 +432,9 @@ public:
+     ggml_type type_k() const;
+     ggml_type type_v() const;
+ 
++    // cells of the stream holding seq_id, e.g., to fill inputs that depend on the position of each cell
++    const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
++
+     // get views of the current state of the cache
+     ggml_tensor * get_k(ggml_context * ctx, int32_t il) const;
+     ggml_tensor * get_v(ggml_context * ctx, int32_t il) const;
+diff --git a/src/llama-model-saver.cpp b/src/llama-model-saver.cpp
+index c39acf1..9296bcd 100644
+--- a/src/llama-model-saver.cpp
++++ b/src/llama-model-saver.cpp
+@@ -377,6 +377,11 @@ void llama_model_saver::add_kv_from_model() {
+         }
+     }
+ 
++    if (hparams.indexer_pool_block_size > 0) {
++        add_kv(LLM_KV_ATTENTION_INDEXER_CANDIDATE_TOP_K_BLOCKS, hparams.indexer_pool_n_blocks);
++        add_kv(LLM_KV_ATTENTION_INDEXER_CANDIDATE_BLOCK_SIZE,   hparams.indexer_pool_block_size);
++    }
++
+     if (model->arch == LLM_ARCH_HY_V4_FLASH && hparams.ple_n_heads > 0) {
+         add_kv(LLM_KV_ENGRAM_PAD_TOKEN_ID, hparams.engram_pad_id);
+         add_kv(LLM_KV_ENGRAM_TOKEN_MAP,    model->engram_token_map);
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index fc63dce..5326594 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3573,12 +3573,17 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                     llama_memory_i::layer_reuse_cb reuse = nullptr;
+                     llama_kv_cache::layer_share_cb share = nullptr;
+ 
+-                    if (arch == LLM_ARCH_GEMMA3N || arch == LLM_ARCH_GEMMA4) {
++                    if (arch == LLM_ARCH_GEMMA3N || arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_KOLIBRI1) {
+                         reuse = [&](int32_t il) -> int32_t {
+                             return hparams.has_kv(il) ? -1 : (int32_t) hparams.kv_source(il);
+                         };
+                     }
+ 
++                    // the Kolibri-1.1 sparse attention inputs hold the cells of a single stream
++                    if (arch == LLM_ARCH_KOLIBRI1 && hparams.indexer_top_k > 0 && !cparams.kv_unified && cparams.n_seq_max > 1) {
++                        throw std::runtime_error("Kolibri-1.1 sparse attention with several sequences requires a unified KV cache (--kv-unified)");
++                    }
++
+                     if (mtp_on_hybrid_qwen || mtp_on_hybrid_nemotron) {
+                         filter = [&](uint32_t il) { return il >= hparams.n_layer(); };
+                     }
+diff --git a/src/models/kolibri1.cpp b/src/models/kolibri1.cpp
+index ebaf039..bc1a33e 100644
+--- a/src/models/kolibri1.cpp
++++ b/src/models/kolibri1.cpp
+@@ -1,5 +1,19 @@
+ #include "models.h"
+ 
++#include "llama-kv-cache-iswa.h"
++
++// Kolibri-1.1 replaces the full attention of Kolibri-1 by sparse attention. A query routes over the
++// first KV head with the 12 queries of its group. The score of a key is the mean over these 12 heads:
++// ReLU(q*k)/sqrt(n_embd_head), with q and k rounded to NVFP4. It then attends to the top_k best keys,
++// its first N_SINK and its last N_RECENT keys. Indexers choose the pool of keys to select from:
++// the whole context, or for contexts longer than the pool, the best blocks of consecutive keys,
++// scored by the mean of their keys. Reindexers select from the pool of the preceding indexer.
++// The sparse layers attend over K/V rounded to NVFP4.
++
++// the leading and the most recent keys every sparse query attends to
++static constexpr int32_t BIENENELFE_N_SINK   = 8;
++static constexpr int32_t BIENENELFE_N_RECENT = 128;
++
+ void llama_model_kolibri1::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all);
+@@ -8,9 +22,11 @@ void llama_model_kolibri1::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_EXPERT_WEIGHTS_NORM,               hparams.expert_weights_norm);
+     ml.get_key(LLM_KV_EXPERT_GATING_FUNC,                hparams.expert_gating_func);
+     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,          hparams.n_swa);
++    ml.get_key(LLM_KV_LEADING_DENSE_BLOCK_COUNT,         hparams.n_layer_dense_lead, false);
+ 
+-    if (hparams.n_swa == 0 || hparams.n_expert_shared != 1 || hparams.n_ff_shexp == 0) {
+-        throw std::runtime_error("Kolibri-1: invalid sliding window or shared expert configuration");
++    if (hparams.n_swa == 0 || hparams.n_expert_shared != 1 || hparams.n_ff_shexp == 0 ||
++            hparams.n_layer_dense_lead >= hparams.n_layer() || (hparams.n_layer_dense_lead > 0 && hparams.n_ff(0) == 0)) {
++        throw std::runtime_error("Kolibri-1: invalid sliding window, shared expert or dense prefix configuration");
+     }
+ 
+     hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
+@@ -20,6 +36,38 @@ void llama_model_kolibri1::load_arch_hparams(llama_model_loader & ml) {
+     hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
+     hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
+ 
++    // Kolibri-1.1: sparse attention in the full-attention layers
++    ml.get_key(LLM_KV_ATTENTION_INDEXER_TOP_K, hparams.indexer_top_k, false);
++    if (hparams.indexer_top_k > 0) {
++        ml.get_key(LLM_KV_ATTENTION_INDEXER_CANDIDATE_BLOCK_SIZE,   hparams.indexer_pool_block_size);
++        ml.get_key(LLM_KV_ATTENTION_INDEXER_CANDIDATE_TOP_K_BLOCKS, hparams.indexer_pool_n_blocks);
++        ml.get_key_or_arr(LLM_KV_ATTENTION_INDEXER_TYPES,  hparams.is_indexer_full_impl, hparams.n_layer());
++        ml.get_key_or_arr(LLM_KV_ATTENTION_KV_SOURCE_MAP,  hparams.kv_source_impl,       hparams.n_layer());
++
++        if (hparams.indexer_pool_block_size == 0 || hparams.indexer_pool_n_blocks == 0 || hparams.n_embd_head_k() % 16 != 0 ||
++                hparams.n_embd_head_k() != hparams.n_embd_head_v()) {
++            throw std::runtime_error("Kolibri-1.1: invalid sparse attention configuration");
++        }
++
++        // the sparse attention ops have no tensor split state
++        if (split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
++            throw std::runtime_error("LLAMA_SPLIT_MODE_TENSOR is not supported for Kolibri-1.1 sparse attention, use -sm layer");
++        }
++
++        bool has_indexer = false;
++        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
++            const uint32_t il_src = hparams.kv_source(il);
++            const bool     swa    = hparams.is_swa(il);
++            // reindexers need a preceding indexer, K/V come from an earlier full-attention layer
++            if ((swa && (hparams.is_indexer_full(il) || il_src != il)) ||
++                (!swa && !hparams.is_indexer_full(il) && !has_indexer) ||
++                (!swa && (il_src > il || hparams.is_swa(il_src) || !hparams.has_kv(il_src)))) {
++                throw std::runtime_error(format("Kolibri-1.1: invalid indexer or KV source for layer %u", il));
++            }
++            has_indexer |= !swa && hparams.is_indexer_full(il);
++        }
++    }
++
+     switch (hparams.n_layer()) {
+         case 50: type = LLM_TYPE_78B_A3_5B; break;
+         default: type = LLM_TYPE_UNKNOWN;
+@@ -42,15 +90,29 @@ void llama_model_kolibri1::load_arch_tensors(llama_model_loader &) {
+         layer.attn_norm      = create_tensor(tn(LLM_TENSOR_ATTN_NORM,      "weight", i), {n_embd}, 0);
+         layer.attn_post_norm = create_tensor(tn(LLM_TENSOR_ATTN_POST_NORM, "weight", i), {n_embd}, 0);
+ 
+-        create_tensor_qkv(layer, i, n_embd, n_embd_head_k * n_head, n_embd_k_gqa, n_embd_v_gqa, 0);
++        // layers reading the K/V of another layer have no K/V projections
++        if (hparams.has_kv(i)) {
++            create_tensor_qkv(layer, i, n_embd, n_embd_head_k * n_head, n_embd_k_gqa, n_embd_v_gqa, 0);
++            layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {n_embd_head_k}, 0);
++        } else {
++            layer.wq = create_tensor(tn(LLM_TENSOR_ATTN_Q, "weight", i), {n_embd, n_embd_head_k * n_head}, 0);
++        }
+         layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_embd_head_k * n_head, n_embd}, 0);
+ 
+         layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), {n_embd_head_k}, 0);
+-        layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {n_embd_head_k}, 0);
+ 
+         layer.ffn_norm      = create_tensor(tn(LLM_TENSOR_FFN_NORM,      "weight", i), {n_embd}, 0);
+         layer.ffn_post_norm = create_tensor(tn(LLM_TENSOR_FFN_POST_NORM, "weight", i), {n_embd}, 0);
+ 
++        // the leading layers of a dense prefix have a dense FFN instead of the MoE
++        if ((uint32_t) i < hparams.n_layer_dense_lead) {
++            const int64_t n_ff = hparams.n_ff(i);
++            layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd, n_ff}, 0);
++            layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff}, 0);
++            layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {n_ff, n_embd}, 0);
++            continue;
++        }
++
+         // Routing is sigmoid, the selection bias is added to the logits before top-k.
+         layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,    "weight", i), {n_embd, n_expert}, 0);
+         layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias",   i), {n_expert}, 0);
+@@ -65,6 +127,227 @@ void llama_model_kolibri1::load_arch_tensors(llama_model_loader &) {
+     }
+ }
+ 
++// per-ubatch selection inputs of the sparse layers, from the positions of the cells of the base cache
++class llama_model_kolibri1::llm_graph_input_sparse : public llm_graph_input_i {
++public:
++    llm_graph_input_sparse(const llama_kv_cache_context * mctx) : mctx(mctx) {}
++    virtual ~llm_graph_input_sparse() = default;
++
++    void set_input(const llama_ubatch * ubatch) override;
++    bool can_reuse(const llm_graph_params & params) override;
++
++    ggml_tensor * cand      = nullptr; // F16 [n_kv, n_tokens]   0 for the keys a query selects from, else -inf
++    ggml_tensor * always    = nullptr; // I32 [N_SINK + N_RECENT, n_tokens] cells every query attends to, -1 if none
++    ggml_tensor * blk_cells = nullptr; // I32 [indexer_pool_block_size, n_blk] cells of each block of positions, nullptr without pool
++    ggml_tensor * blk_mask  = nullptr; // F16 [n_blk, n_tokens]  0 for the complete blocks of a query, else -inf
++
++    const llama_kv_cache_context * mctx;
++};
++
++void llama_model_kolibri1::llm_graph_input_sparse::set_input(const llama_ubatch * ubatch) {
++    const int64_t n_kv     = cand->ne[0];
++    const int64_t n_tokens = ubatch->n_tokens;
++
++    const ggml_fp16_t keep = ggml_fp32_to_fp16(0.0f);
++    const ggml_fp16_t drop = ggml_fp32_to_fp16(-INFINITY);
++
++    // indexer rules are stated in sequence positions, so we need a mapping to 
++    // translate between cells and positions within the sequences of the ubatch
++    std::map<llama_seq_id, std::vector<int32_t>> cell_to_pos;
++    std::map<llama_seq_id, std::vector<int32_t>> pos_to_cell;
++    for (int64_t i = 0; i < n_tokens; ++i) {
++        const llama_seq_id s = ubatch->seq_id[i][0];
++        auto & pc = pos_to_cell[s];
++        pc.resize(std::max<size_t>(pc.size(), ubatch->pos[i] + 1), -1);
++    }
++    for (auto & [s, pc] : pos_to_cell) {
++        const auto & cells = mctx->get_cells(s);
++        auto & cp = cell_to_pos[s];
++        cp.assign(n_kv, -1);
++        for (int64_t c = 0; c < n_kv; ++c) {
++            if (!cells.is_empty(c) && cells.seq_has(c, s)) {
++                const llama_pos p = cells.pos_get(c);
++                cp[c] = p;
++                if ((size_t) p < pc.size()) {
++                    pc[p] = c;
++                }
++            }
++        }
++    }
++
++    GGML_ASSERT(ggml_backend_buffer_is_host(cand->buffer) && ggml_backend_buffer_is_host(always->buffer));
++    for (int64_t i = 0; i < n_tokens; ++i) {
++        const llama_seq_id s = ubatch->seq_id[i][0];
++        const llama_pos    p = ubatch->pos[i];
++        const auto & cp = cell_to_pos[s];
++        const auto & pc = pos_to_cell[s];
++        ggml_fp16_t * row = (ggml_fp16_t *) cand->data + i*n_kv;
++        // the candidates of a query at position p are the positions [N_SINK, p - N_RECENT] of its sequence;
++        // the sink and recent tokens are always attended to (see `always`), so the indexer never selects them
++        if (i > 0 && ubatch->seq_id[i - 1][0] == s && ubatch->pos[i - 1] == p - 1) {
++            // fast path: copy the row of the previous position and add the one position that left its recent window
++            std::copy(row - n_kv, row, row);
++            const llama_pos pk = p - BIENENELFE_N_RECENT;
++            if (pk >= BIENENELFE_N_SINK && pc[pk] >= 0) {
++                row[pc[pk]] = keep;
++            }
++        } else {
++            // slow path: initialize the row based on the cell-to-position mapping
++            for (int64_t c = 0; c < n_kv; ++c) {
++                row[c] = cp[c] >= BIENENELFE_N_SINK && cp[c] <= p - BIENENELFE_N_RECENT ? keep : drop;
++            }
++        }
++        int32_t * dst = (int32_t *) always->data + i*always->ne[0];
++        for (int32_t j = 0; j < BIENENELFE_N_SINK; ++j) {
++            dst[j] = j <= p ? pc[j] : -1;
++        }
++        for (int32_t j = 0; j < BIENENELFE_N_RECENT; ++j) {
++            const llama_pos pj = p - BIENENELFE_N_RECENT + 1 + j;
++            dst[BIENENELFE_N_SINK + j] = pj >= 0 ? pc[pj] : -1;
++        }
++    }
++
++    if (blk_cells && blk_cells->buffer) {
++        const int64_t bs    = blk_cells->ne[0];
++        const int64_t n_blk = blk_cells->ne[1];
++
++        // the complete blocks of each sequence, the padding blocks and the blocks with a missing position are never live
++        GGML_ASSERT(ggml_backend_buffer_is_host(blk_cells->buffer) && ggml_backend_buffer_is_host(blk_mask->buffer));
++        int32_t * cells = (int32_t *) blk_cells->data;
++        std::fill(cells, cells + bs*n_blk, 0);
++        std::vector<llama_seq_id> blk_seq(n_blk, -1);
++        std::vector<llama_pos>    blk_end(n_blk, 0);
++        int64_t b = 0;
++        for (const auto & [s, pc] : pos_to_cell) {
++            // block j of a sequence covers positions [j*bs, (j+1)*bs - 1] of the sequence
++            // n_blk bounds the blocks of the sequences that do not share cells
++            for (int64_t j = 0; j < (int64_t) pc.size()/bs && b < n_blk; ++j, ++b) {
++                bool complete = true;
++                for (int64_t k = 0; k < bs; ++k) {
++                    const int32_t c = pc[j*bs + k];
++                    complete &= c >= 0;
++                    cells[b*bs + k] = std::max(c, 0);
++                }
++                blk_seq[b] = complete ? s : -1;
++                blk_end[b] = (j + 1)*bs - 1;
++            }
++        }
++
++        // update the block mask based on the sequence and block end positions
++        ggml_fp16_t * data = (ggml_fp16_t *) blk_mask->data;
++        for (int64_t i = 0; i < n_tokens; ++i) {
++            const llama_seq_id s = ubatch->seq_id[i][0];
++            const llama_pos    p = ubatch->pos[i];
++            for (int64_t j = 0; j < n_blk; ++j) {
++                data[i*n_blk + j] = blk_seq[j] == s && blk_end[j] <= p ? keep : drop;
++            }
++        }
++    }
++}
++
++bool llama_model_kolibri1::llm_graph_input_sparse::can_reuse(const llm_graph_params & params) {
++    mctx = static_cast<const llama_kv_cache_iswa_context *>(params.mctx)->get_base();
++
++    // the pool inputs exist for a fixed n_kv only
++    return cand->ne[0] == mctx->get_n_kv() && cand->ne[1] == params.ubatch.n_tokens;
++}
++
++ggml_tensor * llama_model_kolibri1::graph::build_attn_sparse(
++        llm_graph_input_attn_kv_iswa * inp_attn,
++        llm_graph_input_sparse * inp_sparse,
++        ggml_tensor * q_cur,
++        ggml_tensor * k_cur,
++        ggml_tensor * v_cur,
++        ggml_tensor * & pool,
++                float   kq_scale,
++                  int   il) const {
++    const auto * mctx_cur = inp_attn->mctx->get_base();
++
++    const int64_t n_embd_head = q_cur->ne[0];
++    const int64_t n_route     = n_head/n_head_kv; // the query heads of the first KV head
++
++    if (k_cur) {
++        k_cur = ggml_round_nvfp4(ctx0, k_cur);
++        v_cur = ggml_round_nvfp4(ctx0, v_cur);
++        cb(k_cur, "Kcur_nvfp4", il);
++        cb(v_cur, "Vcur_nvfp4", il);
++
++        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, inp_attn->get_k_idxs(), il));
++        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, inp_attn->get_v_idxs(), il));
++    }
++
++    ggml_tensor * k = mctx_cur->get_k(ctx0, il); // [n_embd_head, n_head_kv, n_kv, 1]
++    ggml_tensor * v = mctx_cur->get_v(ctx0, il);
++    GGML_ASSERT(k->ne[3] == 1 && "Kolibri-1.1 sparse attention requires a single KV stream");
++
++    const int64_t n_kv = k->ne[2];
++
++    // the cache holds the K/V rounded to NVFP4, so the first KV head is the routing key
++    ggml_tensor * k_route = ggml_view_4d(ctx0, k, n_embd_head, 1, n_kv, 1, k->nb[1], k->nb[2], k->nb[3], 0);
++
++    ggml_tensor * q_route = ggml_view_3d(ctx0, q_cur, n_embd_head, n_route, n_tokens, q_cur->nb[1], q_cur->nb[2], 0);
++    q_route = ggml_round_nvfp4(ctx0, q_route);
++    cb(q_route, "q_route", il);
++
++    // the mean of the scores of the routing heads
++    ggml_tensor * w_route = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_route, n_tokens);
++    w_route = ggml_fill(ctx0, w_route, 1.0f/(n_route*sqrtf((float) n_embd_head)));
++
++    if (hparams.is_indexer_full(il)) {
++        pool = inp_sparse->cand;
++
++        // the pool of a long context: the keys of the best blocks
++        if (ggml_tensor * blk_cells = inp_sparse->blk_cells) {
++            const int64_t bs    = blk_cells->ne[0];
++            const int64_t n_blk = blk_cells->ne[1];
++
++            // XXX: training averages the routing keys before their NVFP4 rounding, the cache holds the rounded keys only
++            //      evals of inference with round(mean(round(keys))) show negligible differences though
++
++            // the keys of the blocks are gathered from the cache and averaged to form the block representation
++            // gather the keys member by member, so that the members of the blocks form contiguous slabs
++            ggml_tensor * k_route_2d = ggml_view_2d(ctx0, k, n_embd_head, n_kv, k->nb[2], 0);
++            ggml_tensor * members = ggml_cont(ctx0, ggml_transpose(ctx0, blk_cells)); // [n_blk, bs]
++            ggml_tensor * k_mem = ggml_get_rows(ctx0, k_route_2d, ggml_reshape_1d(ctx0, members, bs*n_blk));
++            ggml_tensor * k_blk = nullptr;
++            for (int64_t m = 0; m < bs; ++m) {
++                ggml_tensor * slab = ggml_view_2d(ctx0, k_mem, n_embd_head, n_blk, k_mem->nb[1], m*n_blk*k_mem->nb[1]);
++                k_blk = k_blk ? ggml_add(ctx0, k_blk, slab) : slab;
++            }
++            k_blk = ggml_round_nvfp4(ctx0, ggml_scale(ctx0, k_blk, 1.0f/bs));
++            k_blk = ggml_reshape_4d(ctx0, k_blk, n_embd_head, 1, n_blk, 1);
++            cb(k_blk, "k_pool_blocks", il);
++
++            ggml_tensor * blk_score = ggml_lightning_indexer(ctx0, q_route, k_blk, w_route, inp_sparse->blk_mask);
++            cb(blk_score, "pool_block_score", il);
++
++            ggml_tensor * blk_top = ggml_top_k(ctx0, blk_score, std::min<int64_t>(hparams.indexer_pool_n_blocks, n_blk));
++            pool = ggml_top_k_mask(ctx0, inp_sparse->cand, blk_top, blk_score, blk_cells, nullptr);
++            cb(pool, "pool", il);
++        }
++    }
++    GGML_ASSERT(pool != nullptr);
++
++    ggml_tensor * score = ggml_lightning_indexer(ctx0, q_route, k_route, w_route, pool); // [n_kv, n_tokens]
++    cb(score, "route_score", il);
++
++    ggml_tensor * top_k = ggml_top_k(ctx0, score, std::min<int64_t>(hparams.indexer_top_k, n_kv));
++    cb(top_k, "route_top_k", il);
++
++    // the selected keys and the keys every query attends to, the selection and the inputs are causal
++    ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv, 1), 0.0f);
++    ggml_tensor * kq_mask = ggml_top_k_mask(ctx0, keep, top_k, score, nullptr, inp_sparse->always);
++    kq_mask = ggml_reshape_4d(ctx0, kq_mask, n_kv, n_tokens, 1, 1);
++    cb(kq_mask, "kq_mask_sparse", il);
++
++    const int64_t n_attended = hparams.indexer_top_k + BIENENELFE_N_SINK + BIENENELFE_N_RECENT;
++
++    ggml_tensor * cur = build_attn_mha(q_cur, k, v, kq_mask, nullptr, nullptr, nullptr, nullptr, nullptr, n_attended, kq_scale, il);
++    cb(cur, "kqv_out", il);
++
++    return build_lora_mm(model.layers[il].wo, cur);
++}
++
+ llama_model_kolibri1::graph::graph(const llm_graph_params & params)
+     : llm_graph_context(params) {
+     const int64_t n_embd_head = hparams.n_embd_head_v();
+@@ -76,6 +359,37 @@ llama_model_kolibri1::graph::graph(const llm_graph_params & params)
+ 
+     auto * inp_attn = build_attn_inp_kv_iswa();
+ 
++    // Kolibri 1.1 with sparse attention
++    llm_graph_input_sparse * inp_sparse = nullptr;
++    if (hparams.indexer_top_k > 0) {
++        const auto * mctx_base = inp_attn->mctx->get_base();
++        const int64_t n_kv = mctx_base->get_n_kv();
++
++        auto inp = std::make_unique<llm_graph_input_sparse>(mctx_base);
++
++        inp->cand = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv, n_tokens);
++        ggml_set_input(inp->cand);
++
++        inp->always = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, BIENENELFE_N_SINK + BIENENELFE_N_RECENT, n_tokens);
++        ggml_set_input(inp->always);
++
++        // the pool is the whole context unless a query can see more keys than the pool holds
++        if (n_kv > (int64_t) hparams.indexer_pool_block_size*hparams.indexer_pool_n_blocks) {
++            const int64_t n_blk = n_kv/hparams.indexer_pool_block_size;
++
++            inp->blk_cells = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, hparams.indexer_pool_block_size, n_blk);
++            ggml_set_input(inp->blk_cells);
++
++            inp->blk_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_blk, n_tokens);
++            ggml_set_input(inp->blk_mask);
++        }
++
++        inp_sparse = (llm_graph_input_sparse *) res->add_input(std::move(inp));
++    }
++
++    // key pool of the closest preceding indexer
++    ggml_tensor * pool = nullptr;
++
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+     const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
+@@ -89,22 +403,37 @@ llama_model_kolibri1::graph::graph(const llm_graph_params & params)
+         cb(cur, "attn_norm", il);
+ 
+         // QK-norm, then RoPE on the sliding layers only: the global layers are NoPE.
+-        auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
++        // Layers reading the K/V of another layer project only their queries.
++        ggml_tensor * Qcur;
++        ggml_tensor * Kcur = nullptr;
++        ggml_tensor * Vcur = nullptr;
++        if (hparams.has_kv(il)) {
++            auto qkv = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
++            Qcur = qkv.q;
++            Vcur = qkv.v;
++
++            Kcur = build_norm(qkv.k, layer.attn_k_norm, NULL, LLM_NORM_RMS, il);
++            cb(Kcur, "Kcur_normed", il);
++
++            Kcur = build_rope(Kcur, inp_pos, il);
++            cb(Kcur, "Kcur_rope", il);
++        } else {
++            Qcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wq, cur), n_embd_head, n_head, n_tokens);
++        }
+ 
+         Qcur = build_norm(Qcur, layer.attn_q_norm, NULL, LLM_NORM_RMS, il);
+-        Kcur = build_norm(Kcur, layer.attn_k_norm, NULL, LLM_NORM_RMS, il);
+         cb(Qcur, "Qcur_normed", il);
+-        cb(Kcur, "Kcur_normed", il);
+ 
+         Qcur = build_rope(Qcur, inp_pos, il);
+         cb(Qcur, "Qcur_rope", il);
+ 
+-        Kcur = build_rope(Kcur, inp_pos, il);
+-        cb(Kcur, "Kcur_rope", il);
+-
+-        cur = build_attn(inp_attn,
+-                layer.wo, NULL,
+-                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
++        if (inp_sparse && !hparams.is_swa(il)) {
++            cur = build_attn_sparse(inp_attn, inp_sparse, Qcur, Kcur, Vcur, pool, kq_scale, il);
++        } else {
++            cur = build_attn(inp_attn,
++                    layer.wo, NULL,
++                    Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
++        }
+         cb(cur, "attn_out", il);
+ 
+         cur = build_norm(cur, layer.attn_post_norm, NULL, LLM_NORM_RMS, il);
+@@ -121,38 +450,48 @@ llama_model_kolibri1::graph::graph(const llm_graph_params & params)
+         cur = build_norm(ffn_inp, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
+         cb(cur, "ffn_norm", il);
+ 
+-        // The selection adds the bias to the logits, the weights are the sigmoid of the unbiased logits, so the same logits feed both.
+-        ggml_tensor * logits = build_lora_mm(layer.ffn_gate_inp, cur);
+-        cb(logits, "ffn_moe_logits", il);
+-
+-        ggml_tensor * selection = ggml_add(ctx0, logits, layer.ffn_exp_probs_b);
+-        cb(selection, "ffn_moe_logits_biased", il);
+-
+-        ggml_tensor * selected = ggml_argsort_top_k(ctx0, selection, n_expert_used);
+-        cb(selected, "ffn_moe_topk", il);
+-
+-        ggml_tensor * moe_out = build_moe_ffn(cur,
+-                layer.ffn_gate_inp,
+-                layer.ffn_up_exps,
+-                layer.ffn_gate_exps,
+-                layer.ffn_down_exps,
+-                nullptr,
+-                n_expert, n_expert_used,
+-                LLM_FFN_SILU, hparams.expert_weights_norm, 1.0f,
+-                (llama_expert_gating_func_type) hparams.expert_gating_func,
+-                il,
+-                logits,
+-                nullptr, selected);
+-        cb(moe_out, "ffn_moe_out", il);
+-
+-        ggml_tensor * shared = build_ffn(cur,
+-                layer.ffn_up_shexp,   nullptr,
+-                layer.ffn_gate_shexp, nullptr,
+-                layer.ffn_down_shexp, nullptr, nullptr,
+-                LLM_FFN_SILU, LLM_FFN_PAR, il);
+-        cb(shared, "ffn_shexp_out", il);
+-
+-        cur = ggml_add(ctx0, moe_out, shared);
++        if ((uint32_t) il < hparams.n_layer_dense_lead) {
++            cur = build_ffn(cur,
++                    layer.ffn_up,   nullptr,
++                    layer.ffn_gate, nullptr,
++                    layer.ffn_down, nullptr, nullptr,
++                    LLM_FFN_SILU, LLM_FFN_PAR, il);
++            cb(cur, "ffn_out", il);
++        } else {
++            // The selection adds the bias to the logits, the weights are the sigmoid of the unbiased logits, so the same logits feed both.
++            ggml_tensor * logits = build_lora_mm(layer.ffn_gate_inp, cur);
++            cb(logits, "ffn_moe_logits", il);
++
++            ggml_tensor * selection = ggml_add(ctx0, logits, layer.ffn_exp_probs_b);
++            cb(selection, "ffn_moe_logits_biased", il);
++
++            ggml_tensor * selected = ggml_argsort_top_k(ctx0, selection, n_expert_used);
++            cb(selected, "ffn_moe_topk", il);
++
++            ggml_tensor * moe_out = build_moe_ffn(cur,
++                    layer.ffn_gate_inp,
++                    layer.ffn_up_exps,
++                    layer.ffn_gate_exps,
++                    layer.ffn_down_exps,
++                    nullptr,
++                    n_expert, n_expert_used,
++                    LLM_FFN_SILU, hparams.expert_weights_norm, 1.0f,
++                    (llama_expert_gating_func_type) hparams.expert_gating_func,
++                    il,
++                    logits,
++                    nullptr, selected);
++            cb(moe_out, "ffn_moe_out", il);
++
++            ggml_tensor * shared = build_ffn(cur,
++                    layer.ffn_up_shexp,   nullptr,
++                    layer.ffn_gate_shexp, nullptr,
++                    layer.ffn_down_shexp, nullptr, nullptr,
++                    LLM_FFN_SILU, LLM_FFN_PAR, il);
++            cb(shared, "ffn_shexp_out", il);
++
++            cur = ggml_add(ctx0, moe_out, shared);
++        }
++
+         cur = build_norm(cur, layer.ffn_post_norm, NULL, LLM_NORM_RMS, il);
+         cur = ggml_add(ctx0, cur, ffn_inp);
+ 
+diff --git a/src/models/models.h b/src/models/models.h
+index ebb1f21..762c1f8 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3631,8 +3631,22 @@ struct llama_model_kolibri1 : public llama_model_base {
+     void load_arch_hparams(llama_model_loader & ml) override;
+     void load_arch_tensors(llama_model_loader & ml) override;
+ 
++    class llm_graph_input_sparse;
++
+     struct graph : public llm_graph_context {
+         graph(const llm_graph_params & params);
++
++        // sparse attention of a full-attention layer of Kolibri-1.1
++        //   pool: in: key pool of the closest preceding indexer, out: the key pool for the next reindexers
++        ggml_tensor * build_attn_sparse(
++                llm_graph_input_attn_kv_iswa * inp_attn,
++                llm_graph_input_sparse * inp_sparse,
++                ggml_tensor * q_cur,  // [n_embd_head, n_head,    n_tokens]
++                ggml_tensor * k_cur,  // [n_embd_head, n_head_kv, n_tokens], nullptr for layers reading another layer's K/V
++                ggml_tensor * v_cur,  // [n_embd_head, n_head_kv, n_tokens], nullptr for layers reading another layer's K/V
++                ggml_tensor * & pool, // F16 [n_kv, n_tokens]
++                        float   kq_scale,
++                          int   il) const;
+     };
+ 
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;

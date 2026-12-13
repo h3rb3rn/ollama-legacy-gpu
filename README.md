@@ -130,6 +130,11 @@ Details, tables and limits: [docs/TUNING.md](docs/TUNING.md).
 
 ### More than nine GPUs and Kolibri-1
 
+- **Kolibri 1.1** (renamed by Aleph Alpha to Bienenelfe 1.1; GGUF architecture still `kolibri1`): all images carry the runtime part of
+  [llama.cpp PR 32891](https://github.com/ggml-org/llama.cpp/pull/32891) (`patch-llama-kolibri11.py`: sparse attention, K/V sharing, dense FFN
+  prefix, NVFP4 rounding). Build-tested only so far, not yet run with the model. With more than one parallel slot the sparse attention needs a
+  unified KV cache (`--kv-unified`).
+
 - **Twelve GPUs in one instance:** NCCL builds forced peer access on every VMM pool allocation; CUDA allows one device plus 8 peers per mapping,
   so 12 visible GPUs aborted with `peer mapping resources exhausted` (8 and 9 GPUs run without the patch). `patch-llama-vmm-peer-access.py`
   limits the forcing to eight devices; 12× Tesla M60 now load `qwen3.6:35b` in one instance (10.4 tok/s, slower than the 4-GPU pool).

@@ -34,7 +34,7 @@ them. The tags of the older bases point to the state at which the release workfl
 
 | Tag | Meaning |
 | --- | --- |
-| `<variant>-<ollama version>`, e.g. `cuda12-maxwell-0.40.1` | newest build on that Ollama version (moves when the same base is rebuilt); set by every non-Bonsai build since run 37744806101 |
+| `<variant>-<ollama version>`, e.g. `cuda12-maxwell-0.40.1` | newest build on that Ollama version (moves when the same base is rebuilt); set by every build from `main`. There is one image per GPU class: `cuda12-maxwell` and `cuda13-ampere` include Bonsai (`BONSAI=ON` by default), `cuda11-kepler` cannot |
 | `candidate-<run id>-<attempt>-<variant>-native` | immutable build of one workflow run; the digest is the reference |
 | `<variant>-latest` | only set by the promotion job after hardware validation and rollout (disabled without a configured GPU runner inventory) |
 
