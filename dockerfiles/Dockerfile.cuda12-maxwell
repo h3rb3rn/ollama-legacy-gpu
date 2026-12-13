@@ -90,6 +90,7 @@ COPY scripts/patch-ollama-fa.py           /tmp/patch-ollama-fa.py
 COPY scripts/patch-ollama-dynamic-pool.py /tmp/patch-ollama-dynamic-pool.py
 COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
 COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
+COPY scripts/patch-ollama-minimal-gpus.py /tmp/patch-ollama-minimal-gpus.py
 COPY scripts/patch-ollama-discovery.py    /tmp/patch-ollama-discovery.py
 COPY scripts/patch-ollama-mtp-default.py  /tmp/patch-ollama-mtp-default.py
 COPY scripts/patch-ollama-rpc.py          /tmp/patch-ollama-rpc.py
@@ -244,6 +245,8 @@ RUN python3 /tmp/patch-ollama-dynamic-pool.py /src
 #    GPUs can participate in multi-GPU inference without OOM.
 RUN python3 /tmp/patch-ollama-batch.py /src
 RUN python3 /tmp/patch-ollama-env-passthrough.py /src
+# Fewest GPUs per model (OLLAMA_SCHED_MINIMAL, on by default) instead of upstream's one-or-all.
+RUN python3 /tmp/patch-ollama-minimal-gpus.py /src
 # 4. Discovery: resolve CC by CUDA index and skip devices whose CC cannot be verified
 #    against the compiled architectures (no more blind load -> "no kernel image").
 RUN python3 /tmp/patch-ollama-discovery.py /src

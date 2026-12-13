@@ -31,13 +31,13 @@ import sys
 import re
 from pathlib import Path
 
-PATCH_GUARD   = "OLLAMA_FAST_POOL_VRAM_GB_v4"
+PATCH_GUARD   = "OLLAMA_FAST_POOL_VRAM_GB_v5"
 TARGET_FILE   = "llm/llama_server.go"
 INSERT_BEFORE = "params = appendFlashAttentionArgs(params, launch.gpus)"
 
 
 POOL_SELECT_FUNC = '''
-// OLLAMA_FAST_POOL_VRAM_GB_v4
+// OLLAMA_FAST_POOL_VRAM_GB_v5
 // Imports needed by selectGPUPool (strings for TrimSpace on override file)
 // Note: "strings", "os", "strconv" are already imported in llama_server.go.
 
@@ -127,14 +127,38 @@ func selectGPUPool(launch *llamaServerLaunchConfig) {
 	// causes all inter-GPU transfers to bottleneck on the slowest GPU, driving up CPU usage
 	// and leaving RTX GPUs at near-zero utilisation.
 	// Setting main-gpu = nd-1 (RTX 3060, 360 GB/s) makes the fastest GPU the coordinator.
-	_cudaVisForMain := os.Getenv("CUDA_VISIBLE_DEVICES")
-	_ndForMain := strings.Count(_cudaVisForMain, ",") + 1
-	if _ndForMain > 1 {
+	// Count the GPUs of this load, not the visible ones: the scheduler may have chosen a subset, and it sets
+	// --main-gpu itself for a single GPU.
+	_ndForMain := len(launch.gpus)
+	if _ndForMain > 1 && launch.opts.MainGPU == nil {
 		os.Setenv("OLLAMA_MAIN_GPU_IDX", strconv.Itoa(_ndForMain-1))
 	}
 
 	fastDevices := os.Getenv("OLLAMA_FAST_GPU_DEVICES")
 	fastPoolGB  := os.Getenv("OLLAMA_FAST_POOL_VRAM_GB")
+
+	// The scheduler already restricted this load to fewer GPUs (OLLAMA_SCHED_MINIMAL): keep its set.
+	_parentVis, _childVis := os.Getenv("CUDA_VISIBLE_DEVICES"), launch.extraEnvs["CUDA_VISIBLE_DEVICES"]
+	if _parentVis != "" && _childVis != "" && len(launch.gpus) < strings.Count(_parentVis, ",")+1 {
+		if fastDevices != "" {
+			os.Unsetenv("OLLAMA_FORCE_GPU_LAYERS") // left over from an earlier full-pool load
+			os.Unsetenv("OLLAMA_CACHED_TENSOR_SPLIT")
+			// The per-GPU bandwidth list follows the parent order; narrow it to the chosen GPUs.
+			_parent, _bw := strings.Split(_parentVis, ","), strings.Split(os.Getenv("OLLAMA_GPU_BANDWIDTHS"), ",")
+			if len(_bw) == len(_parent) {
+				var _chosen []string
+				for _, _dev := range strings.Split(_childVis, ",") {
+					for _i := range _parent {
+						if _parent[_i] == _dev {
+							_chosen = append(_chosen, _bw[_i])
+						}
+					}
+				}
+				launch.extraEnvs["OLLAMA_GPU_BANDWIDTHS"] = strings.Join(_chosen, ",")
+			}
+		}
+		return
+	}
 	if fastDevices == "" || fastPoolGB == "" {
 		return // auto-detection not configured, keep current GPU set
 	}

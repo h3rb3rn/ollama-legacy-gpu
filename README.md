@@ -79,7 +79,7 @@ Earlier state (2026-10-08): Ollama v0.40.0 / v0.40.1 with `BONSAI=OFF`, `cuda12-
 
 | Class | CUDA | GPUs | Image tags (`ghcr.io/h3rb3rn/ollama-legacy`) |
 |---|---|---|---|
-| **Kepler** `cuda11-kepler` | 11.8 | Tesla K80 (CC 3.7), Maxwell; Flash Attention off | `cuda11-kepler-<ollama version>` |
+| **Kepler** `cuda11-kepler` | 11.8 | Tesla K80 (CC 3.7), Maxwell, Pascal GP10x on driver R470; Flash Attention built in | `cuda11-kepler-<ollama version>` |
 | **Maxwell** `cuda12-maxwell` | 12.x | Tesla M10/M60, Pascal, Volta, Turing and newer (mixed hosts, CC 5.0-9.0) | `cuda12-maxwell-<ollama version>`, `bonsai-cuda12-maxwell-v<ollama version>` |
 | **Ampere** `cuda13-ampere` | 13 | Turing GTX 16/RTX 20 through Blackwell (CC 7.5-12.0) | `cuda13-ampere-<ollama version>`, `bonsai-cuda13-ampere-v<ollama version>` |
 
@@ -177,6 +177,28 @@ host (4 CPU cores) at the same time, so single values scatter; read them as orde
 - **Single runs:** one load per model, prefill with one prompt per size (two for `qwen3.6:35b`), two decode runs. The scatter (decode 0.04 to 1.69 tok/s on
   the same model and instance) points at CPU contention on the 4-core host; this was not measured.
 
+## GPU placement: as few GPUs as needed
+
+Upstream Ollama knows two placements: one GPU if the model fits there, otherwise every GPU. The fork adds the step in
+between and uses it by default: a model goes to the smallest number of GPUs that holds weights, KV cache and vision
+projector (80 % of each GPU's free memory, 60 % without flash attention). Among sets of that size the newer compute
+capability wins. A larger context needs a larger KV cache and therefore more GPUs.
+
+| Setting | Placement |
+|---|---|
+| default | fewest GPUs that fit |
+| `OLLAMA_SCHED_SPREAD=true` | every GPU |
+| `OLLAMA_SCHED_MINIMAL=0` | upstream (one or all) |
+
+## Old GPUs and old CPUs (cuda11-kepler)
+
+- **Kepler (CC 3.x):** cuBLAS 11 has no Kepler kernels behind its `*Ex` API, so llama.cpp aborted with
+  `CUBLAS_STATUS_ARCH_MISMATCH` on the first forward pass. The image uses the legacy `cublasSgemm` path below CC 5.0
+  ([issue #3](https://github.com/h3rb3rn/ollama-legacy-gpu/issues/3)).
+- **CPUs without AVX:** the image ships ggml's CPU backend in several variants (down to SSE4.2 and plain x64) and
+  loads the matching one. Not yet tested on a CPU without AVX.
+- **Driver:** K80 needs the R470 branch.
+
 ## GPU compatibility
 
 This table describes **this repository's compiled targets**, not every GPU
@@ -186,8 +208,9 @@ The authoritative matrix is [presets/gpu-targets.json](presets/gpu-targets.json)
 
 | Variant | Compiled CC | Tesla / data-center examples | GeForce / gamer examples | Runtime status |
 | --- | --- | --- | --- | --- |
-| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **Untested**; compilation passed, F16 KV /FAOFF |
+| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **Tested on K80** (local build, 2026-12-13): F16/Q8_0/Q4_0 KV with Flash Attention |
 | CUDA11.8 `cuda11-kepler` | 5.0,5.2 | Tesla M10, M60, M40 | GTX750/750Ti; GTX950/960/970/980/980Ti; Maxwell TITAN X | **Untested with CUDA11**; compiled targets only |
+| CUDA11.8 `cuda11-kepler` | 6.1 | P106-100 | GTX 10 series | **Tested on P106-100** (local build, 2026-12-13): F16/Q4_0 KV with Flash Attention |
 | CUDA12.0 `cuda12-maxwell` | 5.0 | Tesla M10 | GTX750/750Ti | **M10 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0, 8.8–8.9 tok/s; Bonsai at 190k on the 0.34.1 build); gamer cards untested |
 | CUDA12.0 `cuda12-maxwell` | 5.2 | Tesla M60, M40 | GTX950/960/970/980/980Ti; Maxwell TITAN X | **M60 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0; twelve GPUs in one instance; single GPUs with 3–4B models at 131072/262144; two GPUs: `llama-guard3:8b`); gamer cards/M40 untested |
 | CUDA12.0 `cuda12-maxwell` | 6.0,6.1 | Tesla P100, P4, P40 | GTX1050/1050Ti/1060/1070/1070Ti/1080/1080Ti; Pascal TITAN X/Xp | **GTX 1060 (6 GiB) tested** (v0.40.0, together with an RTX 2060: `moe-sovereign-planner-9b`, 33/33 layers, 24.3 tok/s); other Pascal cards untested |
@@ -230,7 +253,7 @@ does not accept the compat patch `002-clef.patch` of Ollama 0.35.1 (not re-teste
 - **Weight quantization and KV quantization are independent:** Q8_0/Q4_0 describes the attention cache.
 - CUDA12/13 release builds enable Flash Attention. Quantized KV requires both
   compiled kernels and runtime FA; setting an environment variable cannot add
-  kernels omitted from an image. CUDA11 keeps FAOFF and F16 KV.
+  kernels omitted from an image. The CUDA11 image is built with FA too; F16 stays the default KV type.
 - Initial integration covers text inference. It does not import a separate
   vision projector automatically.
 
@@ -318,7 +341,7 @@ Without `OLLAMA_GPU_TEST_TARGETS`, Actions builds **candidate images only**.
 It does not promote `latest`, deploy production or record the version as fully
 validated. With a provisioned inventory, immutable candidates must pass real
 K80/M10/M60/RTX hardware tests before configured rollout, promotion and version
-recording. CUDA11 remains hardware-untested until a real K80 gate passes.
+recording. CUDA11 was tested by hand on a K80 and on P106-100 cards; no automated gate runs it yet.
 See [GPU-RELEASE-AUTOMATION.md](GPU-RELEASE-AUTOMATION.md) for runner/config setup.
 
 Already validated digests get their official version tags without a rebuild through the retag-only dispatch (`retag_version`,

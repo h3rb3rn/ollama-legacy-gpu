@@ -21,7 +21,8 @@ services:
       - OLLAMA_LOAD_TIMEOUT=10m
       - OLLAMA_MAX_LOADED_MODELS=1
       # OLLAMA_NUM_PARALLEL unset: the entrypoint uses the GPU count of the instance (set 1 for one very long context)
-      - OLLAMA_SCHED_SPREAD=true
+      # Fewest GPUs that hold the model (fork default, OLLAMA_SCHED_MINIMAL). true = always every GPU.
+      - OLLAMA_SCHED_SPREAD=false
       - OLLAMA_KV_CACHE_TYPE=q4_0
       - OLLAMA_FLASH_ATTENTION=1
       - OLLAMA_MULTIUSER_CACHE=false
