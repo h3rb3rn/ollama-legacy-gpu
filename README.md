@@ -204,6 +204,41 @@ capability wins. A larger context needs a larger KV cache and therefore more GPU
   loads the matching one. Not yet tested on a CPU without AVX.
 - **Driver:** K80 needs the R470 branch.
 
+### Measured: fewest GPUs vs. all GPUs (2026-12-13)
+
+One host, two instances: 8× P106-100 (6 GB, `cuda11` local build, 60 W limit) and 4× K80 GPU dies (12 GB, `cuda11-kepler` local build,
+137 W limit). Ollama 0.40.21, f16 KV, Flash Attention, one slot, `think: false`, mean of 3 requests (about 1200 prompt tokens, 200 generated).
+"fewest" is the fork default, "all" is `OLLAMA_SCHED_SPREAD=true`. Power is the sum over all GPUs of the instance with the model loaded.
+
+| Instance | Model | Context | Placement (GPUs) | Decode tok/s | Prompt tok/s | Idle W | Load W |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| P106 | granite-4.1-3b | 16k | fewest (1) | 30.8 | 541 | 83 | 89 |
+| P106 | granite-4.1-3b | 16k | all (8) | 30.7 | 692 | 210 | 251 |
+| P106 | granite-4.1-3b | 262k | fewest (3) | 31.3 | 677 | 127 | 140 |
+| P106 | granite-4.1-3b | 262k | all (8) | 30.8 | 406 | 209 | 252 |
+| P106 | qwen3.6:35b | 16k | fewest (6) | **20.6** | **159** | 174 | 192 |
+| P106 | qwen3.6:35b | 16k | all (8) | 26.8 | 309 | 222 | 239 |
+| P106 | qwen3.6:35b | 262k | fewest (8) | 19.0 | 57 | | |
+| P106 | qwen3.6:35b | 262k | all (8) | 19.2 | 58 | | |
+| P106 | qwen4:35b-a3b | 16k | fewest = all (8) | 12.4 | 159 | 204 | 238 |
+| P106 | qwen4:35b-a3b | 262k | fewest = all (8) | 8.2 | 45 | 215 | 233 |
+| K80 | granite-4.1-3b | 16k | fewest (1) | 14.6 | 145 | 145 | 215 |
+| K80 | granite-4.1-3b | 16k | all (4) | 13.1 | 176 | 271 | 320 |
+| K80 | granite-4.1-3b | 262k | fewest (2) | 13.7 | 106 | 237 | 233 |
+| K80 | granite-4.1-3b | 262k | all (4) | 14.0 | 100 | 259 | 320 |
+| K80 | qwen3.6:35b | 16k | fewest (3) | 14.3 | 64 | 215 | 281 |
+| K80 | qwen3.6:35b | 16k | all (4) | 15.1 | 72 | 249 | 332 |
+| K80 | qwen3.6:35b | 262k | fewest = all (4) | 14.5 | 74 | 258 | 331 |
+| K80 | qwen4:35b-a3b | 16k | fewest = all (4) | 6.2 | 60 | 251 | 317 |
+| K80 | qwen4:35b-a3b | 262k | fewest = all (4) | 6.2 | 60 | 257 | 320 |
+
+- **Small models gain:** same decode speed, up to 127 W less while loaded (granite, one GPU instead of all).
+- **Known drawback (`qwen3.6:35b` on 6 of 8 P106, 16k):** the chosen set holds the weights but not llama.cpp's per-GPU fit reserve. llama.cpp then
+  places layers one by one with tensor overrides, which turns pipeline parallelism off: decode −23 %, prompt processing −49 %. Set
+  `OLLAMA_SCHED_MINIMAL=0` (or `OLLAMA_SCHED_SPREAD=true`) if speed matters more than power.
+- **Variance:** an earlier series measured the all-GPU 262k runs faster (qwen3.6 21.8 tok/s, prompt 165). A repeat after a fresh container
+  start did not reproduce this, so the table shows the repeated values (without power readings).
+
 ## GPU compatibility
 
 This table describes **this repository's compiled targets**, not every GPU
