@@ -9,9 +9,11 @@ model that does not fit one GPU goes to the smallest number of GPUs that holds i
   OLLAMA_SCHED_SPREAD=true   every GPU, as upstream (an explicit operator request wins)
 
 How many: the GPUs with the most free memory decide the count. Which: among sets of that size the newer compute
-capability wins, so a mixed pool keeps the fast cards. Per GPU, 80 % of the free memory is planned for weights and KV
-cache (60 % without flash attention, whose compute buffers are much larger). If nothing fits, all GPUs are used and
-llama-server decides what goes to the host, exactly as before.
+capability wins, so a mixed pool keeps the fast cards. Per GPU, 2 GiB are set aside and 80 % of the rest is planned for
+weights and KV cache (60 % without flash attention, whose compute buffers are much larger). The 2 GiB cover the margin
+llama.cpp's fit step keeps free (1 GiB, or the vision projector): a set that misses it gets per-layer overrides, which
+turn pipeline parallelism off. If nothing fits, all GPUs are used and llama-server decides what goes to the host,
+exactly as before.
 
 Usage: patch-ollama-minimal-gpus.py <ollama source root>   (run after patch-ollama-dynamic-pool.py)
 """
@@ -23,13 +25,16 @@ GUARD = "OLLAMA_SCHED_MINIMAL"
 FUNC = '''
 // fewestGPUs returns the smallest set of GPUs of one backend group that holds predictedVRAM (OLLAMA_SCHED_MINIMAL).
 // The returned devices keep their original order, which fixes the CUDA ordinals of the runner.
+// fewestGPUsReserve covers the free-memory target of llama.cpp's fit step. Sets that miss it lose pipeline parallelism.
+const fewestGPUsReserve = 2 * format.GibiByte
+
 func fewestGPUs(systemInfo ml.SystemInfo, groups [][]ml.DeviceInfo, predictedVRAM uint64) ([]ml.DeviceInfo, bool) {
 	var best []ml.DeviceInfo
 	for _, group := range groups {
 		usable := func(i int) uint64 {
 			gpu := group[i]
 			free := availableMemoryForGPU(systemInfo, gpu)
-			reserve := envconfig.GpuOverhead() + gpu.MinimumMemory()
+			reserve := envconfig.GpuOverhead() + max(gpu.MinimumMemory(), uint64(fewestGPUsReserve))
 			if free <= reserve {
 				return 0
 			}

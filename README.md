@@ -186,7 +186,7 @@ host (4 CPU cores) at the same time, so single values scatter; read them as orde
 
 Upstream Ollama knows two placements: one GPU if the model fits there, otherwise every GPU. The fork adds the step in
 between and uses it by default: a model goes to the smallest number of GPUs that holds weights, KV cache and vision
-projector (80 % of each GPU's free memory, 60 % without flash attention). Among sets of that size the newer compute
+projector (per GPU, 2 GiB set aside and 80 % of the rest, 60 % without flash attention). Among sets of that size the newer compute
 capability wins. A larger context needs a larger KV cache and therefore more GPUs.
 
 | Setting | Placement |
@@ -233,9 +233,9 @@ One host, two instances: 8× P106-100 (6 GB, `cuda11` local build, 60 W limit) a
 | K80 | qwen4:35b-a3b | 262k | fewest = all (4) | 6.2 | 60 | 257 | 320 |
 
 - **Small models gain:** same decode speed, up to 127 W less while loaded (granite, one GPU instead of all).
-- **Known drawback (`qwen3.6:35b` on 6 of 8 P106, 16k):** the chosen set holds the weights but not llama.cpp's per-GPU fit reserve. llama.cpp then
-  places layers one by one with tensor overrides, which turns pipeline parallelism off: decode −23 %, prompt processing −49 %. Set
-  `OLLAMA_SCHED_MINIMAL=0` (or `OLLAMA_SCHED_SPREAD=true`) if speed matters more than power.
+- **Drawback seen in this series (`qwen3.6:35b` on 6 of 8 P106, 16k):** the chosen set held the weights but not llama.cpp's per-GPU fit reserve.
+  llama.cpp then placed layers one by one with tensor overrides, which turns pipeline parallelism off: decode −23 %, prompt processing −49 %.
+  Since this series the fork sets 2 GiB aside per GPU before counting; the table shows the placement without that reserve.
 - **Variance:** an earlier series measured the all-GPU 262k runs faster (qwen3.6 21.8 tok/s, prompt 165). A repeat after a fresh container
   start did not reproduce this, so the table shows the repeated values (without power readings).
 
