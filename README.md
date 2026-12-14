@@ -207,6 +207,20 @@ GPU discovery may take up to 120 s (upstream: 30 s, which hosts with many old GP
   loads the matching one. Not yet tested on a CPU without AVX.
 - **Driver:** K80 needs the R470 branch.
 
+### K80 test status
+
+Tested on 2026-12-14 with the published image `cuda11-kepler-0.40.22` (also tagged `cuda11-kepler-latest`) on 4× K80 GPU dies,
+`OLLAMA_FLASH_ATTENTION=true`, 16k context unless noted, short prompts (about 1200 tokens):
+
+| Model | GPUs used | Decode tok/s, f16 KV | Decode tok/s, q4_0 KV |
+| --- | ---: | ---: | ---: |
+| granite-4.1-3b Q4_K_M | 1 | 15.2 | 15.0 |
+| qwen3.6:35b | 3 | 15.3 | 14.4 |
+| qwen3.6:35b, 262k context | 4 | 14.6 | 14.9 |
+| qwen4:35b-a3b | 4 | 7.0 | 7.0 |
+
+Speed deep into a long context was not measured, and no sustained load test is included.
+
 ### Measured: fewest GPUs vs. all GPUs (2026-12-13)
 
 One host, two instances: 8× P106-100 (6 GB, `cuda11` local build, 60 W limit) and 4× K80 GPU dies (12 GB, `cuda11-kepler` local build,
@@ -251,7 +265,7 @@ The authoritative matrix is [presets/gpu-targets.json](presets/gpu-targets.json)
 
 | Variant | Compiled CC | Tesla / data-center examples | GeForce / gamer examples | Runtime status |
 | --- | --- | --- | --- | --- |
-| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **Tested on K80** (local build, 2026-12-13): F16/Q8_0/Q4_0 KV with Flash Attention |
+| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **K80 tested** (published image `cuda11-kepler-0.40.22`, 2026-12-14, 4 dies: `granite-4.1-3b`, `qwen3.6:35b` up to 262144, `qwen4:35b-a3b`; F16 and Q4_0 KV with Flash Attention; Q8_0 KV on a local 0.40.21 build) |
 | CUDA11.8 `cuda11-kepler` | 5.0,5.2 | Tesla M10, M60, M40 | GTX750/750Ti; GTX950/960/970/980/980Ti; Maxwell TITAN X | **Untested with CUDA11**; compiled targets only |
 | CUDA11.8 `cuda11-kepler` | 6.1 | P106-100 | GTX 10 series | **Tested on P106-100** (local build, 2026-12-13): F16/Q4_0 KV with Flash Attention |
 | CUDA12.0 `cuda12-maxwell` | 5.0 | Tesla M10 | GTX750/750Ti | **M10 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0, 8.8–8.9 tok/s; Bonsai at 190k on the 0.34.1 build); gamer cards untested |
