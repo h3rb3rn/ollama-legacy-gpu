@@ -256,6 +256,29 @@ One host, two instances: 8× P106-100 (6 GB, `cuda11` local build, 60 W limit) a
 - **Variance:** an earlier series measured the all-GPU 262k runs faster (qwen3.6 21.8 tok/s, prompt 165). A repeat after a fresh container
   start did not reproduce this, so the table shows the repeated values (without power readings).
 
+## Tip: run GPUs at their minimum power limit
+
+Older multi-GPU boards burn a lot of power for little extra speed at the top of their range.
+Measured on 2026-12-14 with a synthetic compute load (not LLM inference), idle draw unchanged:
+
+| Host | GPU power under load | Server / wall under load | Compute |
+|---|---|---|---|
+| 12 × Tesla M10, 53 → 26.5 W | 450 → 315 W | 527 → 387 W (BMC) | −20 % |
+| 12 mixed (RTX 2060/3060, 1060, M60, M10) | 1035 → 921 W | 1169 → 1057 W (BMC) | −5 % |
+| 4 × Tesla M10, 27–38 → 26.5 W | 122 → 105 W | 160 → 140 W (wall) | −10 % |
+| 2 × Tesla K80 GPU, 137 → 100 W, fixed 562 MHz | 265 → 181 W | not measured | −34 % |
+
+```bash
+sudo install -m 755 scripts/host/gpu-min-power.sh /usr/local/sbin/
+sudo install -m 644 scripts/host/gpu-min-power.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now gpu-min-power.service
+```
+
+The K80 row is the exception: the fixed clock costs a third of the compute. It is a stability
+workaround for one card, not a saving to copy.
+
+Per-GPU limits, method and min/mean/max values: [docs/POWER-LIMITS-2026-12-14.md](docs/POWER-LIMITS-2026-12-14.md).
+
 ## GPU compatibility
 
 This table describes **this repository's compiled targets**, not every GPU

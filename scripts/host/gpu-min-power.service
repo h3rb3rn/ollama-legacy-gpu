@@ -1,0 +1,12 @@
+[Unit]
+Description=Set every GPU to its minimum power limit
+After=nvidia-persistenced.service
+Wants=nvidia-persistenced.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gpu-min-power.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
