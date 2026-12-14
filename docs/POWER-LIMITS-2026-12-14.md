@@ -98,11 +98,43 @@ This host was already partly limited before.
 | GPUs under load | 262 / 265 / 267 | 180 / 181 / 182 |
 | Compute | 6172 | 4093 (−34 %) |
 
-Under load −84 W (−32 %), but compute falls by a third: **on K80 this is not a moderate loss.**
-The cost comes with the fixed application clock. It is set because one card of ours failed
-under load with auto boost enabled and has been stable at 562 MHz / 100 W since (four GPUs,
-15 minutes of `qwen3.6:35b` with a 262144 context, no Xid). If your card is healthy, try the
-100 W limit alone and leave auto boost on.
+Under load −84 W (−32 %), but compute falls by a third: **on K80 the 100 W minimum is not a
+good setting.** At 100 W the card repeatedly drops its **memory clock** from 2505 to 324 MHz
+under real LLM load, whatever the core clock is set to.
+
+### K80: real model, one GPU (Llama 3.1 8B Q4_K_M, context 8192, mean of two runs)
+
+| Limit and clock | prompt t/s | decode t/s | mean W | memory clock dropped |
+|---|---|---|---|---|
+| 100 W, fixed 562 MHz | 70 | 7.4 | 93 | yes |
+| 100 W, auto boost | 73 | 8.1 | 98 | yes |
+| **110 W, fixed 562 MHz** | 93 | 7.4 | 93 | never |
+| 120 W, fixed 562 MHz | 93 | 7.4 | 93 | never |
+| 110 W, auto boost | 103 | 8.7 | 107 | 1 % of samples |
+| 120 W, auto boost | 112 | 9.2 | 117 | never |
+| 130 W, auto boost | 119 | 9.6 | 128 | never |
+| 137 W, auto boost | 125 | 9.9 | 132 | never |
+| 149 W (default), auto boost | 128 | 10.1 | 144 | never |
+
+**110 W is the lowest limit we measured at which the memory clock stays up:** with a fixed
+562 MHz it costs no more power on average than 100 W and reads prompts about a third faster.
+Check the memory clock under load before you keep a limit:
+
+```bash
+nvidia-smi --query-gpu=clocks.mem,clocks.sm,power.draw --format=csv -l 1
+```
+
+### K80: four GPUs at 110 W, fixed 562 MHz
+
+16 minutes of `qwen4:35b-a3b` (Q4_K_M, context 262144) across all four GPUs: the memory clock
+stayed at 2505 MHz in every sample under load (the one 324 MHz sample was the first, before the
+model was loaded), no Xid, no fatal error, and the three requests with a checkable answer were
+correct. Mean draw per GPU under load 58–84 W, peak 103 W, at most 60 °C. About 51 t/s prompt
+and 5–6 t/s decode.
+
+The fixed clock is set on our hosts because one card failed under load with auto boost
+enabled; it has been stable at 562 MHz / 100 W since (four GPUs, 15 minutes of
+`qwen3.6:35b` with a 262144 context, no Xid). If your card is healthy, keep auto boost on.
 
 ```bash
 sudo nvidia-smi -i <K80 UUIDs> --auto-boost-default=0

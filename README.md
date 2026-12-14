@@ -274,8 +274,9 @@ sudo install -m 644 scripts/host/gpu-min-power.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now gpu-min-power.service
 ```
 
-The K80 row is the exception: the fixed clock costs a third of the compute. It is a stability
-workaround for one card, not a saving to copy.
+**Do not use the minimum on a K80:** at 100 W its memory clock drops to 324 MHz under LLM load.
+110 W was the lowest measured limit without that (same mean draw, prompts about a third faster).
+The script above sets the minimum, so raise the K80 limit afterwards.
 
 Per-GPU limits, method and min/mean/max values: [docs/POWER-LIMITS-2026-12-14.md](docs/POWER-LIMITS-2026-12-14.md).
 
