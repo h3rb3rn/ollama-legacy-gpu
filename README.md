@@ -195,6 +195,9 @@ capability wins. A larger context needs a larger KV cache and therefore more GPU
 | `OLLAMA_SCHED_SPREAD=true` | every GPU |
 | `OLLAMA_SCHED_MINIMAL=0` | upstream (one or all) |
 
+GPU discovery may take up to 120 s (upstream: 30 s, which hosts with many old GPUs miss and then run on the CPU);
+`OLLAMA_GPU_DISCOVERY_TIMEOUT` changes the limit.
+
 ## Old GPUs and old CPUs (cuda11-kepler)
 
 - **Kepler (CC 3.x):** cuBLAS 11 has no Kepler kernels behind its `*Ex` API, so llama.cpp aborted with

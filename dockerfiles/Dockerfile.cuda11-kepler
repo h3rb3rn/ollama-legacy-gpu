@@ -72,6 +72,7 @@ COPY scripts/patch-ollama-dynamic-pool.py /tmp/patch-ollama-dynamic-pool.py
 COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
 COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
 COPY scripts/patch-ollama-minimal-gpus.py /tmp/patch-ollama-minimal-gpus.py
+COPY scripts/patch-ollama-discovery-timeout.py /tmp/patch-ollama-discovery-timeout.py
 COPY scripts/patch-llama-bonsai.py /tmp/patch-llama-bonsai.py
 COPY patches/bonsai                     /tmp/bonsai-patches
 
@@ -189,6 +190,8 @@ RUN python3 /tmp/patch-ollama-batch.py /src
 RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 # Fewest GPUs per model (OLLAMA_SCHED_MINIMAL, on by default) instead of upstream's one-or-all.
 RUN python3 /tmp/patch-ollama-minimal-gpus.py /src
+# GPU discovery: 120 s instead of 30 s (OLLAMA_GPU_DISCOVERY_TIMEOUT).
+RUN python3 /tmp/patch-ollama-discovery-timeout.py /src
 
 RUN if [ "${BONSAI}" = ON ]; then \
       cp /tmp/bonsai-patches/PROVENANCE.json /runtime/BONSAI_PROVENANCE.json \
