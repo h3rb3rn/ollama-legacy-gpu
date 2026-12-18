@@ -102,6 +102,20 @@ if [[ -z "${OLLAMA_NUM_PARALLEL:-}" ]]; then
     fi
 fi
 
+# Map the optional Ollama budget to b13085's native expert cache.
+# Do not choose --cpu-moe implicitly. Respect direct CLI and llama.cpp settings.
+if [[ -n "${OLLAMA_EXPERT_CACHE_MB:-}" && ! -v LLAMA_ARG_MOE_CACHE_MIB &&
+      "${OLLAMA_LLAMA_SERVER_ARGS:-}" != *--moe-cache-mib* ]]; then
+    if [[ ! "$OLLAMA_EXPERT_CACHE_MB" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+        echo "OLLAMA_EXPERT_CACHE_MB must be a non-negative integer in MiB (0-999999)" >&2
+        exit 2
+    fi
+    export LLAMA_ARG_MOE_CACHE_MIB="$OLLAMA_EXPERT_CACHE_MB"
+    if [[ ! -v LLAMA_ARG_MOE_CACHE_CPU_SHARE && "${OLLAMA_LLAMA_SERVER_ARGS:-}" != *--moe-cache-cpu-share* ]]; then
+        export LLAMA_ARG_MOE_CACHE_CPU_SHARE=0.5
+    fi
+fi
+
 # ── Performance profile (opt-in): OLLAMA_PERF_PROFILE=max ────────────────────
 # Sets the measured best fork switches for the GPUs of this instance, but never overrides a variable the operator set.
 # Measurements 2026-12-07/08 (docs/MEASUREMENT-2026-12-08-performance-matrix.md):

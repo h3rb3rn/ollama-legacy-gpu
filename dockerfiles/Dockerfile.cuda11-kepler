@@ -148,6 +148,21 @@ RUN python3 /tmp/patch-llama-jinja-tojson.py /src
 # Kepler (CC 3.x) has no cuBLAS 11 *Ex kernels: use the legacy cublasSgemm path there (issue #3)
 RUN python3 /tmp/patch-llama-kepler-cublas.py /src
 
+# Optional experiments target the pinned llama.cpp b13085. The stock build
+# does not require the new patch anchors or add any runner settings.
+ARG ADAPTIVE_GPU=OFF
+COPY patches/perf /tmp/perf
+COPY scripts/patch-adaptive.py scripts/bench-links.cu /tmp/
+RUN case "$ADAPTIVE_GPU" in \
+      ON) test "$(cat LLAMA_CPP_VERSION)" = b13085 && \
+          if [ "$BONSAI" != ON ]; then rm /tmp/perf/028-bonsai-swiglu.patch; fi && \
+          python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/perf && \
+          nvcc -std=c++17 /tmp/bench-links.cu -o /tmp/bench-links ;; \
+      OFF) ;; *) exit 2 ;; esac
+
+COPY scripts/patch-llama-cuda-graphs-legacy.py /tmp/
+RUN if [ "$ADAPTIVE_GPU" = ON ]; then python3 /tmp/patch-llama-cuda-graphs-legacy.py /src; fi
+
 # Step 3: cmake build + install
 # NOTE: No --component filter → installs llama-server binary + CUDA libs.
 # --component llama-server only installs .so files, not the binary itself.
@@ -192,6 +207,9 @@ RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 RUN python3 /tmp/patch-ollama-minimal-gpus.py /src
 # GPU discovery: 120 s instead of 30 s (OLLAMA_GPU_DISCOVERY_TIMEOUT).
 RUN python3 /tmp/patch-ollama-discovery-timeout.py /src
+RUN if [ "$ADAPTIVE_GPU" = ON ]; then \
+      python3 /tmp/patch-adaptive.py /src /tmp/perf/adaptive.go && \
+      cp /tmp/bench-links /runtime/bench-links; fi
 
 RUN if [ "${BONSAI}" = ON ]; then \
       cp /tmp/bonsai-patches/PROVENANCE.json /runtime/BONSAI_PROVENANCE.json \

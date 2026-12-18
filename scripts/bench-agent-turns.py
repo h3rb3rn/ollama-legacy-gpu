@@ -19,11 +19,12 @@ on the host after the run; `attach` adds it to a result file afterwards. Then
 reread_ratio = sum(new tokens read) / sum(prompt_eval_count) (0.1 = a tenth of all prompt text was
 computed). Without the log the ratio is not reported; wall time stays comparable between settings.
 
-  run <ssh-host> <port> <model> <out.json> [tag] [--system-tokens N] [--turn-tokens N] [--container NAME]
+  run <ssh-host> <port> <model> <out.json> [tag] [--system-tokens N] [--turn-tokens N] [--container NAME] [--seed N]
   attach <result.json> <ssh-host> <container-name | /remote/log/file>
 """
 import json
 import random
+import statistics
 import re
 import subprocess
 import sys
@@ -42,21 +43,50 @@ def words(rnd, tokens):
     return " ".join(rnd.choice(VOCAB) for _ in range(n))
 
 
+def read_stream(lines, started):
+    """Client TTFT includes SSH and network time. Ignore empty metadata chunks."""
+    tokens, first, final = [], None, None
+    for line in lines:
+        if not line.strip():
+            continue
+        chunk = json.loads(line)
+        if "error" in chunk:
+            raise RuntimeError(chunk["error"])
+        content = chunk.get("message", {}).get("content", "")
+        if content:
+            if first is None:
+                first = time.monotonic() - started
+            tokens.append(content)
+        if chunk.get("done"):
+            final = chunk
+    if final is None:
+        raise RuntimeError("chat stream ended before done")
+    rec = {k: final.get(k, 0) for k in ("prompt_eval_count", "eval_count", "prompt_eval_duration",
+                                        "eval_duration", "load_duration")}
+    rec["ttft_s"] = first
+    rec["wall_s"] = time.monotonic() - started
+    rec["decode_tps"] = rec["eval_count"] * 1e9 / rec["eval_duration"] if rec["eval_duration"] else None
+    return "".join(tokens), rec
+
+
 def chat(host, port, model, messages):
-    body = json.dumps({"model": model, "stream": False, "think": False, "messages": messages,
+    body = json.dumps({"model": model, "stream": True, "think": False, "messages": messages,
                        "options": {"temperature": 0, "seed": 1, "num_predict": ANSWER_TOKENS}})
-    t0 = time.monotonic()
-    out = subprocess.run(["ssh", "-i", str(SSH_KEY), f"philipp@{host}",
-                          f"curl -s -m 1800 localhost:{port}/api/chat -d @-"],
-                         input=body, capture_output=True, text=True, check=True).stdout
-    wall = time.monotonic() - t0
-    d = json.loads(out)
-    if "error" in d:
-        raise RuntimeError(d["error"])
-    chars = sum(len(m["content"]) for m in messages)
-    rec = {"prompt_eval_count": d.get("prompt_eval_count", 0), "eval_count": d.get("eval_count", 0),
-           "wall_s": round(wall, 3), "chars": chars}
-    return d["message"]["content"], rec
+    cmd = ["ssh", "-i", str(SSH_KEY), f"philipp@{host}",
+           f"curl -sS -N -m 1800 localhost:{int(port)}/api/chat -d @-"]
+    started = time.monotonic()
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
+        try:
+            proc.stdin.write(body)
+            proc.stdin.close()
+            answer, rec = read_stream(proc.stdout, started)
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+        except BaseException:
+            proc.kill()
+            raise
+    rec["chars"] = sum(len(m["content"]) for m in messages)
+    return answer, rec
 
 
 class Conversation:
@@ -94,7 +124,7 @@ def scenario_edit_last(host, port, model, s, log, sys_tok, turn_tok):
     conv = Conversation(seed=201 + s, system_tokens=sys_tok, turn_tokens=turn_tok)
     for i in range(1, 9):
         turn(host, port, model, conv, conv.user_text(), log, f"edit-prefix-{i}")
-    base = conv.snapshot()
+    base = conv.snapshot()[:-2]  # remove the last user/assistant pair
     for k in range(3):
         conv.messages = base
         turn(host, port, model, conv, conv.user_text(), log, f"edit-last-{k + 1}", keep=False)
@@ -126,6 +156,10 @@ def summarise(log):
     total_prompt = sum(r["prompt_eval_count"] for r in log)
     summary = {"requests": len(log), "prompt_tokens_total": total_prompt,
                "wall_s": round(sum(r["wall_s"] for r in log), 2)}
+    for metric in ("ttft_s", "decode_tps"):
+        vals = [r[metric] for r in log if r.get(metric) is not None]
+        if vals:
+            summary["median_" + metric] = statistics.median(vals)
     if log and all("new_tokens" in r for r in log):
         new = sum(r["new_tokens"] for r in log)
         summary["new_tokens_read"] = new
@@ -155,12 +189,12 @@ def attach_new_tokens(result, counts):
         sc["summary"] = summarise(sc["requests"])
 
 
-def run(host, port, model, out, tag="", system_tokens=1000, turn_tokens=300, container=None):
-    result = {"tag": tag, "model": model, "system_tokens": system_tokens, "turn_tokens": turn_tokens,
+def run(host, port, model, out, tag="", system_tokens=1000, turn_tokens=300, container=None, seed=0):
+    result = {"seed": seed, "tag": tag, "model": model, "system_tokens": system_tokens, "turn_tokens": turn_tokens,
               "scenarios": {}}
     for s, (name, fn) in enumerate(SCENARIOS):
         log = []
-        fn(host, port, model, s, log, system_tokens, turn_tokens)
+        fn(host, port, model, s + 1000 * seed, log, system_tokens, turn_tokens)
         result["scenarios"][name] = {"summary": summarise(log), "requests": log}
     if container:
         total = sum(len(sc["requests"]) for sc in result["scenarios"].values())
@@ -188,7 +222,7 @@ def attach(path, host, source):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    opts = {"--system-tokens": 1000, "--turn-tokens": 300, "--container": None}
+    opts = {"--system-tokens": 1000, "--turn-tokens": 300, "--container": None, "--seed": 0}
     for flag in list(opts):
         if flag in args:
             i = args.index(flag)
@@ -196,7 +230,7 @@ if __name__ == "__main__":
             del args[i:i + 2]
     if len(args) >= 5 and args[0] == "run":
         run(*args[1:5], *(args[5:6]), system_tokens=opts["--system-tokens"], turn_tokens=opts["--turn-tokens"],
-            container=opts["--container"])
+            container=opts["--container"], seed=opts["--seed"])
     elif len(args) == 4 and args[0] == "attach":
         attach(*args[1:4])
     else:

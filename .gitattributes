@@ -1,3 +1,6 @@
 # Unified diff context uses a leading space before Go tabs and on empty lines.
 # Preserve that patch syntax instead of treating it as source-file whitespace.
 patches/bonsai/*.patch -whitespace
+
+# Unified diffs preserve whitespace from the pinned upstream tree.
+patches/perf/*.patch -whitespace

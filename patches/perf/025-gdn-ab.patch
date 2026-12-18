@@ -1,0 +1,18 @@
+--- a/ggml/src/ggml-cuda/gated-delta-net-mma.cu
++++ b/ggml/src/ggml-cuda/gated-delta-net-mma.cu
+@@ -465,6 +465,15 @@
+     GGML_UNUSED_VARS(info);
+     return gdn_path::ar;
+ #else
++    // b13085 already uses four columns per warp and GA10x chunked MMA.
++    // Permit a controlled comparison with the recurrent path, including replay.
++    static const bool disable_ga10x = [] {
++        const char * env = getenv("GGML_CUDA_AMPERE_GDN_MMA");
++        return env && env[0] == '0' && !env[1];
++    }();
++    if (disable_ga10x && info.cc == GGML_CUDA_CC_AMPERE_GA10X) {
++        return gdn_path::ar;
++    }
+     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
+     if (!ampere_mma_available(info.cc) ||
+         (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
