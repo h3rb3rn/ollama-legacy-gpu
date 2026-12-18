@@ -4,7 +4,7 @@ Ollama runtime and Docker builds for NVIDIA legacy and current GPUs (Maxwell to 
 with optional native integration of the [Prism Bonsai demo](https://github.com/PrismML-Eng/Bonsai-demo)
 and [Ternary-Bonsai-2-27B-gguf](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf).
 
-[Adaptive GPU experiments for Kepler, Maxwell and Ampere](docs/ADAPTIVE-GPU.md) are opt-in builds for Ollama 0.40.22. Hardware validation is pending.
+[Adaptive GPU experiments for Kepler, Maxwell and Ampere](docs/ADAPTIVE-GPU.md) are opt-in builds for Ollama 0.40.22. See the [N04 rollout plan](docs/UMBAUPLAN-N04.md) and [three-worker baseline](docs/evidence/n04-2026-12-19/README.md). Hardware validation of the experimental build is pending.
 
 ## Performance at a glance
 

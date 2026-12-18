@@ -75,4 +75,4 @@ Repeat at 4K, 16K, 64K and 262K contexts where supported, with 512/2048/8192 pro
 
 The compatibility and fork patches were applied to the pinned source for all three variants and the experimental series was applied twice to check idempotence. The affected CUDA translation units were compiled for sm_37 with CUDA 11.8, sm_52 with 12.0.1 and sm_86 with 13.0. The probe linked with all three toolchains. C++ syntax checks covered the two checkpoint and expert staging files. The Go scheduler tests in `tests/adaptive_test.go` run after copying the file to the patched Ollama server package and running `go test ./server -run '^TestAdaptive|^TestSelectLlamaServerPlacement'`.
 
-Full image builds, runtime CUDA correctness, actual peer bandwidth, model quality, power and throughput remain unverified. No workload was sent to production hosts.
+Full candidate image builds, runtime CUDA correctness, actual peer bandwidth, model quality, power and candidate throughput remain unverified. The [N04 measurements](evidence/n04-2026-12-19/README.md) cover the deployed images only. See the [rollout plan](UMBAUPLAN-N04.md) for controlled comparisons.
