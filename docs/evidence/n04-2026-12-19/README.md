@@ -65,3 +65,15 @@ done
 python3 scripts/bench-worker.py "${N04}:11434" qwen4:35b-a3b "$out/11434-turns.json" \
     --words 96 --tokens 32 --seed 28704 --followup
 ```
+
+## Gemessene GPU-Verbindungen
+
+Die mit CUDA 12.0.1 gebaute Probe aus `scripts/bench-links.cu` lief direkt auf N04. Pro Aufruf waren ausschließlich die GPU-UUIDs des jeweiligen Pools sichtbar. Die Probe prüfte die kopierten Daten für jede Richtung und meldete auf allen 24 gerichteten Verbindungen Host-Staging als bevorzugten Pfad. Die Zeiten sind die Spannweite der Richtungsmediane aus je sieben Wiederholungen nach Aufwärmen.
+
+| Pool | Richtungen | Zeit für 8 MiB über gepinnten Hostspeicher |
+|---|---:|---:|
+| [11434](links-11434.json) | 6 | 83,214–83,242 ms |
+| [11435](links-11435.json) | 6 | 83,231–83,325 ms |
+| [11436](links-11436.json) | 12 | 83,271–83,294 ms |
+
+Das entspricht rund 96 MiB/s Ende zu Ende für 8 MiB. Innerhalb jedes Pools waren die Unterschiede zwischen den Geräten klein. Für die Platzierungsversuche ist daher die Anzahl der GPU-Übergänge der erste Vergleich. Die Laufzeitdateien enthalten die Summe der beiden gemessenen Transferzeiten in Mikrosekunden. Die zugehörigen Textprotokolle geben beide Größen einzeln an.

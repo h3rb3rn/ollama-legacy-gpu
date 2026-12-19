@@ -1,0 +1,6 @@
+GPU-6cf8a010-9ab8-f640-b5d4-b88540b220b7 -> GPU-fb5f0ecf-b19c-6899-c507-215130ede1a6 16KiB/8MiB us staged 177.11/83232.52 peer 0.00/0.00 preferred staged
+GPU-6cf8a010-9ab8-f640-b5d4-b88540b220b7 -> GPU-04dd9215-d446-8bf1-1010-0f61530f1770 16KiB/8MiB us staged 178.62/83264.51 peer 0.00/0.00 preferred staged
+GPU-fb5f0ecf-b19c-6899-c507-215130ede1a6 -> GPU-6cf8a010-9ab8-f640-b5d4-b88540b220b7 16KiB/8MiB us staged 176.37/83325.39 peer 0.00/0.00 preferred staged
+GPU-fb5f0ecf-b19c-6899-c507-215130ede1a6 -> GPU-04dd9215-d446-8bf1-1010-0f61530f1770 16KiB/8MiB us staged 178.57/83257.77 peer 0.00/0.00 preferred staged
+GPU-04dd9215-d446-8bf1-1010-0f61530f1770 -> GPU-6cf8a010-9ab8-f640-b5d4-b88540b220b7 16KiB/8MiB us staged 177.69/83231.30 peer 0.00/0.00 preferred staged
+GPU-04dd9215-d446-8bf1-1010-0f61530f1770 -> GPU-fb5f0ecf-b19c-6899-c507-215130ede1a6 16KiB/8MiB us staged 177.77/83231.53 peer 0.00/0.00 preferred staged
