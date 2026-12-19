@@ -50,3 +50,14 @@ Gleiche Methode mit `-DROW_COUNT=4096`, 2048 Spalten und 4,25 MiB Gewichten. All
 | 2 | 2659,89 | 833,85 | 3,20 |
 | 4 | 4745,69 | 1156,56 | 4,12 |
 | 8 | 9522,72 | 2221,34 | 4,28 |
+
+## Qwen3.5 4B und Ternary Bonsai 2.5 27B am 20. Dezember
+
+Gleicher CPU-Build, nacheinander auf dem WP55, sechs Threads mit Flash Attention und Q8_0 für K und V. Jeweils drei Durchläufe. Die Tabelle gibt die Mediane der synthetischen Prompt- und Decode-Tests in Tokens/s an.
+
+| Modell und Rohdaten | pp32 | tg16 |
+|---|---:|---:|
+| [Qwen3.5-4B-Q4_K_M](Qwen3.5-4B-Q4_K_M.json) | 14.351 | 3.605 |
+| [Ternary-Bonsai-2.5-27B-PTQ1_0](Ternary-Bonsai-2.5-27B-PTQ1_0.json) | 0.884 | 0.684 |
+
+Beide GGUFs melden die dichte Modellfamilie qwen35. Diese Läufe verwenden die vorhandenen Q4_K- und PTQ1_0-Pfade. Der Basalt-MXFP4-Mikrobenchmark und ein MoE-Expertencache betreffen andere Rechenpfade.
