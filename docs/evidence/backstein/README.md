@@ -61,3 +61,9 @@ Gleicher CPU-Build, nacheinander auf dem WP55, sechs Threads mit Flash Attention
 | [Ternary-Bonsai-2.5-27B-PTQ1_0](Ternary-Bonsai-2.5-27B-PTQ1_0.json) | 0.884 | 0.684 |
 
 Beide GGUFs melden die dichte Modellfamilie qwen35. Diese Läufe verwenden die vorhandenen Q4_K- und PTQ1_0-Pfade. Der Basalt-MXFP4-Mikrobenchmark und ein MoE-Expertencache betreffen andere Rechenpfade.
+
+## Q4_0 und Q8_0 für den KV-Cache
+
+Für K und V wurden jeweils dieselben Datentypen gesetzt. Beim Qwen3.5 4B sank die KV-Reservierung bei 8192 Zellen von 136 auf 72 MiB, beim Bonsai 27B von 272 auf 144 MiB. Der rekurrente Zustand blieb bei 50,25 bzw. 149,62 MiB. Quelle sind die tatsächlichen CPU-Puffer des Runners, ein Slot und Flash Attention. [Reservierungen](kv-allocation-8192.json). Die Messung belegt die Speicherbelegung bei dieser Kapazität. Die Antwortqualität bei gefülltem Kontext wurde nicht gemessen.
+
+Die Q4_0-Wiederholung des Kurztests mit sechs Threads ergab 15,63 / 3,98 Tokens/s für Qwen und 0,89 / 0,41 Tokens/s für Bonsai (pp32 / tg16, je drei Werte). Die früheren Q8_0-Messungen stehen oben. Die Serien wurden zeitversetzt gemessen. Während eines Teils der Bonsai-Messung lief die Dateiübertragung für den Qwen4-Test auf das Gerät. Aus dieser Gegenüberstellung lässt sich kein belastbarer Geschwindigkeitsgewinn durch die Cachequantisierung ableiten.
