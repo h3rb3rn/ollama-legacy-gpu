@@ -1,0 +1,77 @@
+{
+  "ollama": {
+    "old": "ghcr.io/h3rb3rn/ollama-legacy@sha256:50a73976e8a94c7bf971c19735477103f8006dcb12710bbebb4355d380fe9259",
+    "image": "ollama-perf-v2:cuda13-ampere-0.40.22",
+    "id": "sha256:2d6423ba32bf30bc61862439d0990508e6d908c29822a646961a637cb7c747d3",
+    "health": "healthy",
+    "restarts": 0,
+    "port": "11434",
+    "devices": 3,
+    "gpu_discovery": 3,
+    "offload": [
+      "load_tensors: offloaded 42/42 layers to GPU",
+      "load_tensors: offloaded 42/42 layers to GPU"
+    ],
+    "kv": "q4_0",
+    "spread": "true",
+    "parallel": "1",
+    "profile": null,
+    "failed_requests": 0
+  },
+  "ollama-rgtx": {
+    "old": "ghcr.io/h3rb3rn/ollama-legacy@sha256:5d2b7ba1d3d9d6be8917b721d97cfd24d5c0531c924c97fd9ba62e1e5658f3e0",
+    "image": "ollama-perf-v2:cuda12-maxwell-0.40.22",
+    "id": "sha256:95034001876892ce54a9eec76f3581994036fdad9e5fdb9395b0d1883b0a8dd7",
+    "health": "healthy",
+    "restarts": 0,
+    "port": "11435",
+    "devices": 3,
+    "gpu_discovery": 3,
+    "offload": [
+      "load_tensors: offloaded 34/34 layers to GPU",
+      "load_tensors: offloaded 34/34 layers to GPU"
+    ],
+    "kv": "f16",
+    "spread": "true",
+    "parallel": "1",
+    "profile": null,
+    "failed_requests": 0
+  },
+  "ollama-m10": {
+    "old": "ghcr.io/h3rb3rn/ollama-legacy@sha256:5d2b7ba1d3d9d6be8917b721d97cfd24d5c0531c924c97fd9ba62e1e5658f3e0",
+    "image": "ollama-perf-v2:cuda12-maxwell-0.40.22",
+    "id": "sha256:95034001876892ce54a9eec76f3581994036fdad9e5fdb9395b0d1883b0a8dd7",
+    "health": "healthy",
+    "restarts": 0,
+    "port": "11436",
+    "devices": 4,
+    "gpu_discovery": 4,
+    "offload": [
+      "load_tensors: offloaded 34/34 layers to GPU"
+    ],
+    "kv": "q4_0",
+    "spread": "true",
+    "parallel": "4",
+    "profile": null,
+    "failed_requests": 0
+  },
+  "ollama-m60-guard": {
+    "old": "ghcr.io/h3rb3rn/ollama-legacy@sha256:5d2b7ba1d3d9d6be8917b721d97cfd24d5c0531c924c97fd9ba62e1e5658f3e0",
+    "image": "ollama-perf-v2:cuda12-maxwell-0.40.22",
+    "id": "sha256:95034001876892ce54a9eec76f3581994036fdad9e5fdb9395b0d1883b0a8dd7",
+    "health": "healthy",
+    "restarts": 0,
+    "port": "11442",
+    "devices": 2,
+    "gpu_discovery": 2,
+    "offload": [
+      "load_tensors: offloaded 34/34 layers to GPU",
+      "load_tensors: offloaded 34/34 layers to GPU"
+    ],
+    "kv": "q4_0",
+    "spread": "false",
+    "parallel": "auto",
+    "profile": null,
+    "failed_requests": 0
+  }
+}

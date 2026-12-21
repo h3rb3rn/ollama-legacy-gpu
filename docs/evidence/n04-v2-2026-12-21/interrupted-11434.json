@@ -1,0 +1,73 @@
+{
+  "start": "2026-12-20T23:16:17.259821+00:00",
+  "version": "0.40.22",
+  "model": "qwen4:35b-a3b",
+  "seed": 211225,
+  "context_requested": 65536,
+  "words": 384,
+  "port": "11434",
+  "resident": false,
+  "tokens": 64,
+  "requests": [
+    {
+      "prompt_eval_count": 448,
+      "eval_count": 64,
+      "prompt_eval_duration": 1448360000,
+      "eval_duration": 971865000,
+      "load_duration": 1575148,
+      "ttft_s": 1.7908202799999344,
+      "wall_s": 2.7640150770002947,
+      "decode_tps": 65.85276761690153,
+      "output_hash": "08e38d1d6bb2e465bfc366d12c97c1dcb1418aec904e26341f07e50218120a31",
+      "prefill_tps": 309.31536358363945,
+      "followup": {
+        "prompt_eval_count": 531,
+        "eval_count": 16,
+        "prompt_eval_duration": 843859000,
+        "eval_duration": 238203000,
+        "load_duration": 33554685,
+        "ttft_s": 11.08188317799977,
+        "wall_s": 11.32040251699982,
+        "decode_tps": 67.16959903947473
+      }
+    },
+    {
+      "prompt_eval_count": 447,
+      "eval_count": 64,
+      "prompt_eval_duration": 1411904000,
+      "eval_duration": 968402000,
+      "load_duration": 3330724,
+      "ttft_s": 22.245891552000103,
+      "wall_s": 23.214607062999676,
+      "decode_tps": 66.08825673635536,
+      "output_hash": "53ed9b0d1708f925eb6b7945c8a2e3e238aeebd76a3bdb0fa9d2add80c71b6d3",
+      "prefill_tps": 316.5937627487421,
+      "followup": {
+        "prompt_eval_count": 530,
+        "eval_count": 16,
+        "prompt_eval_duration": 807738000,
+        "eval_duration": 240005000,
+        "load_duration": 1469991,
+        "ttft_s": 6.917162743000517,
+        "wall_s": 7.156990581000173,
+        "decode_tps": 66.66527780671235
+      }
+    }
+  ],
+  "digest": "f907ff225078ac534e30d463c11a00fac2baed4dedd74825839cd1d1306d3db1",
+  "context_length": 65536,
+  "size": 23047343960,
+  "size_vram": 23047343960,
+  "warmup": {
+    "prompt_eval_count": 79,
+    "eval_count": 8,
+    "prompt_eval_duration": 741093000,
+    "eval_duration": 180627000,
+    "load_duration": 16511911415,
+    "ttft_s": 23.366803203000018,
+    "wall_s": 23.54236353899978,
+    "decode_tps": 44.29016702929241,
+    "output_hash": "4b8d33a1ee511d33585c6990e1409e7129dfa79040e40b9ee3a030440ba3c5e7",
+    "prefill_tps": 106.59930669969896
+  }
+}
