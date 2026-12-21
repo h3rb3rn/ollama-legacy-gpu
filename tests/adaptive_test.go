@@ -25,7 +25,7 @@ func TestAdaptiveMeasured(t *testing.T) {
 	fast.Decode = 40
 	table := perfTable{Runs: []perfRun{row, fast}}
 	pick := func() int {
-		got, _ := table.pick(perfGPUs(), []uint64{5, 5, 5}, 10, "m", 4096, 1)
+		got, _ := table.pick(perfGPUs(), []uint64{5, 5, 5}, 10, "m", 4096, 1, -1)
 		return len(got)
 	}
 	if pick() != 3 {
@@ -98,4 +98,39 @@ func TestAdaptiveLinks(t *testing.T) {
 	if pick() != "" {
 		t.Fatal("spread ignored")
 	}
+}
+
+func TestAdaptiveWorkload(t *testing.T) {
+	t.Setenv("OLLAMA_PERF_BUILD", "test")
+	t.Setenv("OLLAMA_KV_CACHE_TYPE", "f16")
+	t.Setenv("OLLAMA_PERF_PROMPT_TOKENS", "512")
+	t.Setenv("OLLAMA_PERF_REPLY_TOKENS", "request")
+	short := perfRun{Build: "test", KV: "f16", Digest: "m", Context: 4096, Parallel: 1, Samples: 5, PromptTokens: 512, TTFT: 0.1, Decode: 10, GPUs: []string{"GPU-a"}}
+	long := short
+	long.TTFT, long.Decode, long.GPUs = 2, 100, []string{"GPU-b"}
+	legacy := short
+	legacy.PromptTokens, legacy.Decode, legacy.GPUs = 0, 200, []string{"GPU-c"}
+	table := perfTable{Runs: []perfRun{legacy, short, long}}
+	check := func(n int, want string) {
+		t.Helper()
+		got, _ := table.pick(perfGPUs(), []uint64{5, 5, 5}, 4, "m", 4096, 1, n)
+		if id := ml.GetDevicesEnv(got)["CUDA_VISIBLE_DEVICES"]; id != want {
+			t.Fatalf("predict %d: got %q, want %q", n, id, want)
+		}
+	}
+	check(1, "GPU-a")
+	check(16, "GPU-a")
+	check(256, "GPU-b")
+	check(-1, "GPU-b")
+	t.Setenv("OLLAMA_PERF_REPLY_TOKENS", "8")
+	check(256, "GPU-a")
+	t.Setenv("OLLAMA_PERF_REPLY_TOKENS", "0")
+	check(256, "")
+	t.Setenv("OLLAMA_PERF_REPLY_TOKENS", "")
+	for _, value := range []string{"4096", "invalid", "2048", "-1"} {
+		t.Setenv("OLLAMA_PERF_PROMPT_TOKENS", value)
+		check(1, "")
+	}
+	t.Setenv("OLLAMA_PERF_PROMPT_TOKENS", "")
+	check(1, "GPU-c")
 }

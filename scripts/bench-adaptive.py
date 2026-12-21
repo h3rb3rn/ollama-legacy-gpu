@@ -64,6 +64,9 @@ def evaluate(pairs):
 
 
 def compare(config, count, seed):
+    prompt_tokens = config.get('PromptTokens', 2048)
+    if type(prompt_tokens) is not int or not 0 < prompt_tokens < config['Context']:
+        raise ValueError('PromptTokens must be a positive integer below Context')
     runners = [config['Baseline'], config['Candidate']]
     if runners[0]['Port'] == runners[1]['Port'] or count < 5:
         raise ValueError('use separate ports and at least five pairs')
@@ -74,7 +77,7 @@ def compare(config, count, seed):
         rng = random.Random(seed+i)
         # Unique early prefix per pair. A and B have independent prompt caches.
         prompt = (f'{rng.getrandbits(96):024x}\nWrite a detailed Python tutorial using the following vocabulary:\n'
-                  + turns.words(rng, config.get('PromptTokens', 2048)))
+                  + turns.words(rng, prompt_tokens))
         pair = [None, None]
         for j in ([1, 0] if i % 2 else [0, 1]):
             pair[j] = sample(config, runners[j], prompt)
@@ -83,7 +86,7 @@ def compare(config, count, seed):
     rows = []
     for runner, metrics in zip(runners, result['medians']):
         row = {k: config[k] for k in ('Build', 'Digest', 'KV', 'Context', 'Parallel')}
-        row.update(GPUs=runner['GPUs'], Env=runner['Env'], Samples=count,
+        row.update(PromptTokens=prompt_tokens, GPUs=runner['GPUs'], Env=runner['Env'], Samples=count,
                    TTFT=metrics['ttft_s'], Decode=metrics['decode_tps'])
         rows.append(row)
     result.update(pairs=pairs, config=config, seed=seed, Runs=rows if result['passed'] else [])

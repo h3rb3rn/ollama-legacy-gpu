@@ -62,6 +62,13 @@ class Calibration(unittest.TestCase):
         self.assertEqual([x[1] for x in calls[2::2]], [x[1] for x in calls[3::2]])
         self.assertEqual(len(set(x[1] for x in calls[2:])), 5)
         self.assertEqual(report['Runs'][1]['Decode'], 20)
+        self.assertEqual([row['PromptTokens'] for row in report['Runs']], [2048, 2048])
+        with patch.object(bench, 'sample', sample):
+            report = bench.compare(dict(cfg, PromptTokens=512), 5, 1)
+        self.assertEqual([row['PromptTokens'] for row in report['Runs']], [512, 512])
+        for invalid in [True, -1, 0, '512', 8192]:
+            with self.assertRaisesRegex(ValueError, 'PromptTokens'):
+                bench.compare(dict(cfg, PromptTokens=invalid), 5, 1)
 
 
 class Runtime(unittest.TestCase):
@@ -91,7 +98,7 @@ class Integration(unittest.TestCase):
     def test_build_matrix_does_not_replace_release_tags(self):
         body = '''docker() { echo "$*"; }
 export -f docker
-ADAPTIVE_GPU=ON bash scripts/build-local.sh all
+ADAPTIVE_IMAGE= ADAPTIVE_GPU=ON bash scripts/build-local.sh all
 '''
         p = subprocess.run(['bash','-c',body], cwd=ROOT, capture_output=True, text=True, check=True)
         builds = [line for line in p.stdout.splitlines() if line.startswith('build ')]
@@ -102,6 +109,10 @@ ADAPTIVE_GPU=ON bash scripts/build-local.sh all
             self.assertIn('BONSAI=OFF' if 'cuda11' in line else 'BONSAI=ON', line)
             self.assertIn('-t ollama-perf:', line)
             self.assertNotIn('latest', line)
+
+        v2 = subprocess.run(['bash', '-c', body.replace('ADAPTIVE_IMAGE=', 'ADAPTIVE_IMAGE=ollama-perf-v2')],
+                            cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual(v2.stdout, p.stdout.replace('ollama-perf', 'ollama-perf-v2'))
 
     def test_http_metrics_and_digest_guard(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer

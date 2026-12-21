@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ollama/ollama/api"
@@ -21,6 +22,7 @@ type perfRun struct {
 	Digest, Build, KV          string
 	Context, Parallel, Samples int
 	GPUs                       []string
+	PromptTokens               int
 	TTFT, Decode               float64
 	Env                        map[string]string
 }
@@ -112,16 +114,53 @@ func adaptivePlacement(info ml.SystemInfo, gpus []ml.DeviceInfo, needed uint64, 
 	if !topo {
 		t.Links = nil
 	}
-	return t.pick(gpus, capacity, needed, digest, opts.NumCtx, parallel)
+	return t.pick(gpus, capacity, needed, digest, opts.NumCtx, parallel, opts.NumPredict)
 }
 
-func (t perfTable) pick(gpus []ml.DeviceInfo, capacity []uint64, needed uint64, digest string, context, parallel int) ([]ml.DeviceInfo, map[string]string) {
+// A zero prompt class denotes legacy rows without a calibration length.
+// Never compare their first-token latencies with a labelled workload.
+func perfWorkload(predict, context int) (reply, prompt int, ok bool) {
+	reply = 256
+	switch value := os.Getenv("OLLAMA_PERF_REPLY_TOKENS"); value {
+	case "":
+	case "request":
+		if predict > 0 {
+			reply = predict
+		}
+	default:
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return 0, 0, false
+		}
+		reply = n
+	}
+	if value := os.Getenv("OLLAMA_PERF_PROMPT_TOKENS"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n >= context {
+			return 0, 0, false
+		}
+		prompt = n
+	}
+	if context <= 0 {
+		return 0, 0, false
+	}
+	return min(reply, context-prompt), prompt, true
+}
+
+func (t perfTable) pick(gpus []ml.DeviceInfo, capacity []uint64, needed uint64, digest string, context, parallel, predict int) ([]ml.DeviceInfo, map[string]string) {
 	var best []ml.DeviceInfo
 	var env map[string]string
 	fastest := math.Inf(1)
-	// Select by time to a 256-token answer. Use measured end-to-end
-	// performance in preference to estimates from link microbenchmarks.
+	// Only the request loading the runner influences placement. A resident
+	// runner keeps its devices and caches across subsequent requests.
+	reply, prompt, ok := perfWorkload(predict, context)
+	if !ok {
+		t.Runs = nil
+	}
 	for _, r := range t.Runs {
+		if r.PromptTokens != prompt {
+			continue
+		}
 		if r.Digest == "" || r.Digest != digest || r.Context != context || r.Parallel != parallel || !r.compatible() {
 			continue
 		}
@@ -133,7 +172,7 @@ func (t perfTable) pick(gpus []ml.DeviceInfo, capacity []uint64, needed uint64, 
 				subset = append(subset, g)
 			}
 		}
-		cost := r.TTFT + 255/r.Decode
+		cost := r.TTFT + float64(reply-1)/r.Decode
 		if total >= needed && len(subset) == len(r.GPUs) && cost < fastest {
 			best, fastest, env = subset, cost, r.Env
 		}

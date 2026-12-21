@@ -16,7 +16,7 @@ if [[ "${ADAPTIVE_GPU:-OFF}" == ON ]]; then
 fi
 JOBS="${JOBS:-$(nproc)}"
 if [[ "${ADAPTIVE_GPU:-OFF}" == ON ]]; then
-  REGISTRY=ollama-perf
+  REGISTRY="${ADAPTIVE_IMAGE:-ollama-perf}"
 else
   OWNER="${GITHUB_OWNER:-$(git config user.name | tr '[:upper:]' '[:lower:]' | tr ' ' '-')}"
   REGISTRY="ghcr.io/${OWNER}/ollama-legacy"

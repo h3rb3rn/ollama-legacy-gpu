@@ -5,12 +5,12 @@ Base revision `d79ea0f`, llama.cpp `b13085`. The experiments use the fork's exis
 ## Build and rollback
 
 ```bash
-ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda11
-ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda12
-ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda13
+ADAPTIVE_IMAGE=ollama-perf-v2 ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda11
+ADAPTIVE_IMAGE=ollama-perf-v2 ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda12
+ADAPTIVE_IMAGE=ollama-perf-v2 ADAPTIVE_GPU=ON ./scripts/build-local.sh cuda13
 ```
 
-These commands build local images named `ollama-perf:cuda11-kepler-0.40.22`, `ollama-perf:cuda12-maxwell-0.40.22` and `ollama-perf:cuda13-ampere-0.40.22`. They enable Flash Attention at build time as in the release matrix. Only CUDA 12 and 13 receive the Bonsai series. Set the runtime switches separately. The Dockerfiles default to `ADAPTIVE_GPU=OFF` and refuse the optional series on a different llama.cpp pin. Leave the existing release image and its digest intact. Recreate only the benchmark container with no experimental settings for a control, or use the original digest for a full rollback.
+The v2 commands preserve the original `ollama-perf` tags and build local images named `ollama-perf-v2:cuda11-kepler-0.40.22`, `ollama-perf-v2:cuda12-maxwell-0.40.22` and `ollama-perf-v2:cuda13-ampere-0.40.22`. They enable Flash Attention at build time as in the release matrix. Only CUDA 12 and 13 receive the Bonsai series. Set the runtime switches separately. The Dockerfiles default to `ADAPTIVE_GPU=OFF` and refuse the optional series on a different llama.cpp pin. Leave the existing release image and its digest intact. Recreate only the benchmark container with no experimental settings for a control, or use the original digest for a full rollback.
 
 ## What to compare
 
@@ -43,8 +43,23 @@ It verifies data on each directed path, reports median times for 16 KiB and 8 Mi
 Mount the table read-only at `/etc/ollama/perf.json` or set `OLLAMA_PERF_TABLE`. The scheduler reads it when loading a model. Use full GPU UUIDs in `CUDA_VISIBLE_DEVICES` in runner order. The fork's automatic detection normally sets them.
 
 * `OLLAMA_SCHED_TOPOLOGY=1` ranks minimum-size feasible multi-GPU subsets by the sum of directed link costs including the return path. Each candidate preserves parent order. Missing measurements revert to existing placement.
-* `OLLAMA_PERF_PROFILE=adaptive` and `OLLAMA_PERF_BUILD=<build-id>` enable measured profiles. Set the actual `OLLAMA_KV_CACHE_TYPE` explicitly. Profiles match the manifest digest from /api/ps, build identifier, configured context, parallel slots, KV type and ordered GPU UUIDs. Use an immutable build ID that also identifies the fixed batch, FA and cache settings. The scheduler minimizes median TTFT plus 255 divided by decode tokens/s. This allows a larger measured set to win.
+* `OLLAMA_PERF_PROFILE=adaptive` and `OLLAMA_PERF_BUILD=<build-id>` enable measured profiles. Set the actual `OLLAMA_KV_CACHE_TYPE` explicitly. Profiles match the manifest digest from /api/ps, build identifier, configured context, parallel slots, KV type and ordered GPU UUIDs. Use an immutable build ID that also identifies the fixed batch, FA and cache settings. The default cost is median TTFT plus 255 divided by decode tokens/s. This allows a larger measured set to win.
 * Both switches can be combined in one file with `Runs` and `Links`. Measurements have precedence. The file is limited to 1 MiB. Missing or invalid data, non-CUDA groups, numeric-only IDs, duplicate IDs, RPC, explicit main GPU or offload counts, spread and disabled minimal placement revert to existing behavior. Profiles only set allowlisted per-runner values and respect inherited overrides.
+
+### Workload-aware placement (prototype v2)
+
+For a worker calibrated with 2048 prompt tokens, set these variables alongside the adaptive profile, build ID, KV type and approved table above.
+
+```bash
+export OLLAMA_PERF_PROMPT_TOKENS=2048
+export OLLAMA_PERF_REPLY_TOKENS=request
+```
+
+* New benchmark rows record the requested `PromptTokens` class (default 2048). Set the same positive value below the context size on the worker. This is a deployment hint, not a tokenizer count. An unset prompt class accepts only legacy rows with missing or zero `PromptTokens`. Keep separate classes for short chat and long document workloads.
+* The reply setting accepts a positive integer or `request`. The latter uses the initial request's positive `num_predict` limit as an estimate. Unset settings and unlimited requests use 256. The scheduler caps the estimate at context minus the prompt class and ranks feasible rows by `TTFT + (estimated_tokens - 1) / Decode` in seconds. These estimates do not change generation limits. Subsequent requests reuse the resident runner. Unload between placement trials.
+* Invalid settings or missing matches leave topology selection and normal placement available. Use a fresh build identifier for each image and recalibrate profiles. The scheduler never extrapolates TTFT between prompt classes.
+
+For example, synthetic profiles with 0.1 s TTFT at 10 tokens/s and 2 s TTFT at 100 tokens/s predict 1.6 s versus 2.15 s for 16 tokens. For 256 tokens the estimates are 25.6 s versus 4.55 s. The Go test `TestAdaptiveWorkload` checks both choices.
 
 ## A/B measurements
 
@@ -75,4 +90,16 @@ Repeat at 4K, 16K, 64K and 262K contexts where supported, with 512/2048/8192 pro
 
 The compatibility and fork patches were applied to the pinned source for all three variants and the experimental series was applied twice to check idempotence. The affected CUDA translation units were compiled for sm_37 with CUDA 11.8, sm_52 with 12.0.1 and sm_86 with 13.0. The probe linked with all three toolchains. C++ syntax checks covered the two checkpoint and expert staging files. The Go scheduler tests in `tests/adaptive_test.go` run after copying the file to the patched Ollama server package and running `go test ./server -run '^TestAdaptive|^TestSelectLlamaServerPlacement'`.
 
-Full candidate image builds, runtime CUDA correctness, actual peer bandwidth, model quality, power and candidate throughput remain unverified. The [N04 measurements](evidence/n04-2026-12-19/README.md) cover the deployed images only. See the [rollout plan](UMBAUPLAN-N04.md) for controlled comparisons.
+The original candidate and control images were built locally for all three CUDA targets. Runtime CUDA correctness, model quality, power and candidate throughput remain unverified. The [N04 measurements](evidence/n04-2026-12-19/README.md) cover the deployed images only. See the [rollout plan](UMBAUPLAN-N04.md) for controlled comparisons.
+
+### Local v2 verification on 2026-12-20
+
+The local builds used Ollama v0.40.22 (`e6d2dbc2842c67bbb5d5c3fa84139e7c226fe694`), Go 1.26.11 and the Go patch sequence from each target Dockerfile. Only the server executable was replaced on top of each existing native image. The commands at the top reproduce the functionality via full source builds.
+
+| Target | Original image ID | Local v2 image ID |
+|---|---|---|
+| cuda11-kepler | 497c78b754c9 | 264e1f010223 |
+| cuda12-maxwell | 478256a6f926 | 950340018768 |
+| cuda13-ampere | 9b764ffbb639 | 2d6423ba32bf |
+
+All three patched packages passed the scheduler tests above. The Python suite passed 117 tests and 16 subtests. Each original and v2 image served a synthetic two-layer Llama GGUF in an isolated CPU-only container. Greedy generation from raw input `abc` with two threads, 2048 context and an eight-token limit returned matching response text, prompt and output counts and stop reason for each pair. The fixture used random weights. This checks model loading and API execution only. The host could not communicate with the NVIDIA driver. GPU placement under real load, output quality and speed still require isolated hardware comparisons.
