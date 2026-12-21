@@ -14,8 +14,12 @@ pass or candidate build as hardware qualification or a deployed release.
 2. Build candidates from that Ollama version for CUDA 11, 12 and 13. `BONSAI`
    defaults to `OFF`; with the repository variable `OLLAMA_BONSAI=ON` (or the
    dispatch input `bonsai`) the Bonsai compatibility patches and GGUF tests run as well.
+   A manual dispatch may add `image_tag` (e.g. `v2`): every image then also
+   receives the moving alias `<variant>-<image_tag>`; official version tags stay untouched.
    Applying the patches and compilation must all succeed. An incompatible upstream
-   release stops here.
+   release stops here. The fork's llama.cpp patches are anchored to the pin of
+   Ollama v0.40.22 (llama.cpp b13085); newer upstream releases moved the patch
+   anchors and fail closed until the series is ported.
 3. Run Bonsai plus a separate ordinary GGUF model on real K80, M10, M60 and
    RTX hardware. Maxwell and RTX must pass Q8_0 and Q4_0 tests; K80 uses F16.
    Evidence names the immutable image digest and actual hardware UUIDs.
