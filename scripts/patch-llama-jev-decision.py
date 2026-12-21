@@ -34,6 +34,11 @@ def edit(path, old, new):
     EDITS.append((Path(path), old, new))
 
 
+def edit_alt(path, *alternatives):
+    """One edit whose anchor differs between llama.cpp versions: the first (old, new) pair matching exactly once wins."""
+    EDITS.append((Path(path), None, alternatives))
+
+
 # ---- common: the type and its GGUF name -------------------------------------------------------------------------------
 
 edit("common/common.h",
@@ -192,27 +197,17 @@ edit("tools/server/server-decision.cpp",
      '            throw err("\\"instructions\\" must be a string for JEV");\n'
      "        }\n")
 
-edit("tools/server/server-decision.cpp",
-     "                question.options.push_back({key, description});\n            }\n            if (strict_payload && question.options.size() < 2) {\n",
-     "                if (type == COMMON_DECISION_TYPE_JEV && !description.is_null() && !description.is_string()) {\n"
-     '                    throw err("choice descriptions must be strings or null for JEV");\n'
-     "                }\n"
-     "                question.options.push_back({key, description});\n            }\n"
-     "            if (type == COMMON_DECISION_TYPE_JEV && question.options.size() < 2) {\n"
-     '                throw err("JEV choice needs at least two options");\n'
-     "            }\n"
-     "            if (strict_payload && question.options.size() < 2) {\n")
+edit_alt("tools/server/server-decision.cpp",
+         ('                question.options.push_back({key, description});\n            }\n            if (strict_payload && question.options.size() < 2) {\n',
+          '                if (type == COMMON_DECISION_TYPE_JEV && !description.is_null() && !description.is_string()) {\n                    throw err("choice descriptions must be strings or null for JEV");\n                }\n                question.options.push_back({key, description});\n            }\n            if (type == COMMON_DECISION_TYPE_JEV && question.options.size() < 2) {\n                throw err("JEV choice needs at least two options");\n            }\n            if (strict_payload && question.options.size() < 2) {\n'),
+         ('                question.options.push_back({key, description});\n            }\n            if ((strict_payload || is_nemotron) && question.options.size() < 2) {\n',
+          '                if (type == COMMON_DECISION_TYPE_JEV && !description.is_null() && !description.is_string()) {\n                    throw err("choice descriptions must be strings or null for JEV");\n                }\n                question.options.push_back({key, description});\n            }\n            if (type == COMMON_DECISION_TYPE_JEV && question.options.size() < 2) {\n                throw err("JEV choice needs at least two options");\n            }\n            if ((strict_payload || is_nemotron) && question.options.size() < 2) {\n'))
 
-edit("tools/server/server-decision.cpp",
-     '''                throw err("\\"criteria\\" must be an array of 2 to 10 levels");
-            }
-''',
-     '''                throw err("\\"criteria\\" must be an array of 2 to 10 levels");
-            }
-            if (type == COMMON_DECISION_TYPE_JEV && criteria.size() != 6) {
-                throw err("JEV score requires exactly six levels");
-            }
-''')
+edit_alt("tools/server/server-decision.cpp",
+         ('                throw err("\\"criteria\\" must be an array of 2 to 10 levels");\n            }\n',
+          '                throw err("\\"criteria\\" must be an array of 2 to 10 levels");\n            }\n            if (type == COMMON_DECISION_TYPE_JEV && criteria.size() != 6) {\n                throw err("JEV score requires exactly six levels");\n            }\n'),
+         ('                throw err(string_format("\\"criteria\\" must be an array of 2 to %zu levels", max_levels));\n            }\n',
+          '                throw err(string_format("\\"criteria\\" must be an array of 2 to %zu levels", max_levels));\n            }\n            if (type == COMMON_DECISION_TYPE_JEV && criteria.size() != 6) {\n                throw err("JEV score requires exactly six levels");\n            }\n'))
 
 JEV_STATE = '''// Python json.dumps notation for the state object of a JEV prompt: ", " and ": " separators, floats like repr()
 static std::string decision_jev_json_text(const json & value) {
@@ -360,6 +355,12 @@ def patch(base: Path) -> bool:
         text = contents.get(rel)
         if text is None:
             text = (base / rel).read_text()
+        if old is None:  # alternatives for different llama.cpp versions
+            fitting = [(o, n) for o, n in new if text.count(o) == 1]
+            if not fitting:
+                print(f"  ERROR: none of {len(new)} anchors found exactly once in {base / rel}:\n{new[0][0][:200]}", file=sys.stderr)
+                return False
+            old, new = fitting[0]
         if text.count(old) != 1:
             print(f"  ERROR: anchor not found exactly once in {base / rel}:\n{old[:200]}", file=sys.stderr)
             return False

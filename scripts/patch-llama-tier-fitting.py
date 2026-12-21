@@ -497,8 +497,12 @@ def patch_ggml_cuda(path: Path) -> bool:
         for operation in ('set', 'get'):
             pattern = (r'static void ggml_backend_cuda_buffer_' + operation
                        + r'_tensor\([^\n]*\) \{\n'
-                       + r'[^}]*ggml_cuda_set_device\(ctx->device\);\s*'
-                       + r'CUDA_CHECK\(cudaMemcpyAsync\(')
+                       # Stay inside this function body (it ends at the first
+                       # "\n}\n") but allow nested blocks such as the HIP
+                       # staged-copy branch that newer llama.cpp puts between
+                       # the device selection and the copy.
+                       + r'(?:(?!\n\}\n)[\s\S])*?ggml_cuda_set_device\(ctx->device\);'
+                       + r'(?:(?!\n\}\n)[\s\S])*?CUDA_CHECK\(cudaMemcpyAsync\(')
             if not re.search(pattern, content):
                 print('  Cannot verify device selection in the replacement CUDA buffer API', file=sys.stderr)
                 return False

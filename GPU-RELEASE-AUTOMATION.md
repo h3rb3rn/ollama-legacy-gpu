@@ -16,10 +16,27 @@ pass or candidate build as hardware qualification or a deployed release.
    dispatch input `bonsai`) the Bonsai compatibility patches and GGUF tests run as well.
    A manual dispatch may add `image_tag` (e.g. `v2`): every image then also
    receives the moving alias `<variant>-<image_tag>`; official version tags stay untouched.
+   A dispatch with `image_tag` is allowed from any branch (candidate and alias tags only).
    Applying the patches and compilation must all succeed. An incompatible upstream
-   release stops here. The fork's llama.cpp patches are anchored to the pin of
-   Ollama v0.40.22 (llama.cpp b13085); newer upstream releases moved the patch
-   anchors and fail closed until the series is ported.
+   release stops here.
+   The `prepare` job runs `scripts/preflight-patches.py` first (a few minutes, source only): it
+   clones the release and the llama.cpp commit it pins, applies Ollama's compat patch and then every
+   patch step of each Dockerfile in order. A moved anchor fails the run before any image build starts.
+   Run it locally with
+   `python3 -I scripts/preflight-patches.py --variant cuda12-maxwell --ollama v0.40.25 --bonsai OFF`.
+
+   Verified pins (preflight passes for all three variants):
+
+   | Ollama | llama.cpp | Bonsai series |
+   |---|---|---|
+   | v0.40.22 | b13085 | yes |
+   | v0.40.25 | b13494 | **no, build with `bonsai=OFF`** |
+
+   The Bonsai series (`patches/bonsai/llama`) is anchored to b13085. Since then upstream added PTQ1_0
+   natively (type 143, CPU quantize and dot, ftype 143) and reorganised `ggml-cuda`, so the series needs
+   a rebase onto that code before `BONSAI=ON` works on b13494. Until then the preflight fails closed for
+   Bonsai on v0.40.25. Kolibri 1.1 has its own patch for the renamed layout
+   (`patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch`, llama.cpp >= b13269).
 3. Run Bonsai plus a separate ordinary GGUF model on real K80, M10, M60 and
    RTX hardware. Maxwell and RTX must pass Q8_0 and Q4_0 tests; K80 uses F16.
    Evidence names the immutable image digest and actual hardware UUIDs.

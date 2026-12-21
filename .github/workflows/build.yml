@@ -73,8 +73,9 @@ env:
 jobs:
   prepare:
     # Releases come from the default branch. A manual dispatch from another branch is allowed only for
-    # Bonsai builds: those images carry candidate tags only and never move the `<variant>-<version>` tags.
-    if: inputs.retag_version == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.bonsai == 'ON'))
+    # Bonsai builds or builds with a custom `image_tag`: those images carry candidate and alias tags only
+    # and never move the `<variant>-<version>` tags.
+    if: inputs.retag_version == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && (inputs.bonsai == 'ON' || inputs.image_tag != '')))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -104,6 +105,19 @@ jobs:
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 1
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "short=${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - name: Preflight - do the patch series still apply to this upstream release?
+        # Seconds instead of hours: a moved patch anchor fails here, before three image builds are started.
+        # Source only (no compilation); every variant runs the patch steps of its own Dockerfile.
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=0
+          for variant in cuda11-kepler cuda12-maxwell cuda13-ampere; do
+            python3 -I scripts/preflight-patches.py --ollama "$VERSION" --variant "$variant" --bonsai "$BONSAI" || status=1
+          done
+          exit $status
       - name: Resolve build matrix and configured hardware gates
         id: matrix
         env:
