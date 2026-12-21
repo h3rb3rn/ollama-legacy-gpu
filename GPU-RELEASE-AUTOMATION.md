@@ -29,14 +29,24 @@ pass or candidate build as hardware qualification or a deployed release.
 
    | Ollama | llama.cpp | Bonsai series |
    |---|---|---|
-   | v0.40.22 | b13085 | yes |
-   | v0.40.25 | b13494 | **no, build with `bonsai=OFF`** |
+   | v0.40.22 | b13085 | full: layers 001-023 (`patches/bonsai/llama`) |
+   | v0.40.25 | b13494 | base only: layers 001-003 (`patches/bonsai/llama-b13494`) |
 
-   The Bonsai series (`patches/bonsai/llama`) is anchored to b13085. Since then upstream added PTQ1_0
-   natively (type 143, CPU quantize and dot, ftype 143) and reorganised `ggml-cuda`, so the series needs
-   a rebase onto that code before `BONSAI=ON` works on b13494. Until then the preflight fails closed for
-   Bonsai on v0.40.25. Kolibri 1.1 has its own patch for the renamed layout
+   `patch-llama-bonsai.py` picks the series per source tree: a tree with
+   `ggml-cuda/quantize-types.cuh` (the layout since b13269) uses the sibling directory
+   `llama-b13494`, older trees keep `llama`.
+
+   The b13494 base series provides the Prism types (PQ2_0, PTQ1_0, PQ1_0, PQ2_0M), the CPU path and the
+   CUDA dequantize, get_rows and MMVQ paths. It reuses the PTQ1_0 type, quantizer and generic CPU dot
+   product that upstream now carries. Its output is correct but slower than the full series, mainly in
+   prompt processing: the MMQ, Maxwell and Ampere layers 004-020 and 022 are **not** ported. They rewrite
+   the MMQ code that upstream reorganised (`mmq-config-*`, new `ggml_cuda_mmq_util_funcs` signature) and
+   a wrong port would give silently wrong results, so each needs hardware validation first. Layer 021
+   (scheduler hash set) is obsolete: upstream now resizes the table. Layers 018, 019 and 023 are
+   performance work for the Tesla M10 and Qwen4 and are not needed for correctness.
+   Kolibri 1.1 has its own patch for the renamed layout
    (`patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch`, llama.cpp >= b13269).
+
 3. Run Bonsai plus a separate ordinary GGUF model on real K80, M10, M60 and
    RTX hardware. Maxwell and RTX must pass Q8_0 and Q4_0 tests; K80 uses F16.
    Evidence names the immutable image digest and actual hardware UUIDs.

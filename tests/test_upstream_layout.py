@@ -114,5 +114,28 @@ class DockerfileCopiesPatchFiles(unittest.TestCase):
                 self.assertIn(patch.name, copied, f'{dockerfile.name} does not COPY {patch.name}')
 
 
+class BonsaiSeriesSelection(unittest.TestCase):
+    def test_new_cuda_layout_selects_the_b13494_series(self):
+        module = load('patch-llama-bonsai')
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            patches = base / 'llama'
+            (base / 'llama-b13494').mkdir()
+            patches.mkdir()
+            for directory, names in ((patches, ('001-a.patch', '002-b.patch')), (base / 'llama-b13494', ('001-x.patch',))):
+                for name in names:
+                    (directory / name).write_text('')
+            tree = base / 'tree'
+            (tree / 'ggml' / 'src' / 'ggml-cuda').mkdir(parents=True)
+            self.assertEqual([p.name for p in module.series_for(tree, patches, 999)], ['001-a.patch', '002-b.patch'])
+            (tree / module.NEW_LAYOUT_MARKER).write_text('')
+            self.assertEqual([p.name for p in module.series_for(tree, patches, 999)], ['001-x.patch'])
+            self.assertEqual(module.series_for(tree, patches, 0), [])
+
+    def test_shipped_b13494_series_is_complete_and_ordered(self):
+        names = sorted(p.name for p in (ROOT / 'patches' / 'bonsai' / 'llama-b13494').glob('*.patch'))
+        self.assertEqual([n[:3] for n in names], ['001', '002', '003'])
+
+
 if __name__ == '__main__':
     unittest.main()

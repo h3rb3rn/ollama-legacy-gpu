@@ -52,6 +52,21 @@ def git_apply(tree: Path, args, patch: Path) -> int:
     ).returncode
 
 
+# llama.cpp reorganised ggml-cuda between b13085 and b13494 (type traits moved to quantize-types.cuh, new
+# MMQ configuration headers, upstream PTQ1_0 in the CPU backend). The series for that layout lives in a sibling
+# directory `<patches>-b13494`; trees of the older layout keep using `<patches>`.
+NEW_LAYOUT_MARKER = Path("ggml") / "src" / "ggml-cuda" / "quantize-types.cuh"
+
+
+def series_for(tree: Path, patches_dir: Path, max_layer: int):
+    chosen = patches_dir
+    if (tree / NEW_LAYOUT_MARKER).is_file():
+        sibling = patches_dir.with_name(patches_dir.name + "-b13494")
+        if sibling.is_dir():
+            chosen = sibling
+    return [p for p in sorted(chosen.glob("[0-9][0-9][0-9]-*.patch")) if int(p.name[:3]) <= max_layer]
+
+
 def apply_series(tree: Path, patches) -> bool:
     applied_any = False
     for patch in patches:
@@ -91,15 +106,15 @@ def main() -> int:
     if args.max_layer == 0:
         print("--max-layer 0: no Bonsai layer applied (bisection baseline)")
         return 0
-    patches = [p for p in sorted(args.patches.glob("[0-9][0-9][0-9]-*.patch")) if int(p.name[:3]) <= args.max_layer]
-    if not patches:
-        print(f"ERROR: no patches in {args.patches}", file=sys.stderr)
-        return 1
     trees = find_trees(args.root.resolve())
     if not trees:
         print("ERROR: llama.cpp source not found in any build/llama-server-cuda_v* tree", file=sys.stderr)
         return 1
-    return 0 if all(apply_series(t, patches) for t in trees) else 1
+    for tree in trees:
+        if not series_for(tree, args.patches, args.max_layer):
+            print(f"ERROR: no patches in {args.patches} for {tree}", file=sys.stderr)
+            return 1
+    return 0 if all(apply_series(t, series_for(t, args.patches, args.max_layer)) for t in trees) else 1
 
 
 if __name__ == "__main__":
