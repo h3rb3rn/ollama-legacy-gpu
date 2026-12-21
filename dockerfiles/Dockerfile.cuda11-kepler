@@ -63,7 +63,7 @@ COPY scripts/patch-llama-nccl-config.py /tmp/patch-llama-nccl-config.py
 COPY scripts/patch-llama-kolibri1.py /tmp/scripts/patch-llama-kolibri1.py
 COPY patches/kolibri1/kolibri1-llama.cpp.patch /tmp/patches/kolibri1/kolibri1-llama.cpp.patch
 COPY scripts/patch-llama-kolibri11.py /tmp/scripts/patch-llama-kolibri11.py
-COPY patches/kolibri11/kolibri11-llama.cpp.patch /tmp/patches/kolibri11/kolibri11-llama.cpp.patch
+COPY patches/kolibri11/kolibri11-llama.cpp.patch patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch /tmp/patches/kolibri11/
 COPY scripts/patch-llama-jev-decision.py /tmp/scripts/patch-llama-jev-decision.py
 COPY scripts/patch-llama-input-gpu.py    /tmp/patch-llama-input-gpu.py
 COPY scripts/patch-llama-kepler-cublas.py /tmp/patch-llama-kepler-cublas.py

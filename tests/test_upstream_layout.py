@@ -105,5 +105,14 @@ class TierFittingBufferCheck(unittest.TestCase):
             self.assertFalse(module.patch_ggml_cuda(path))
 
 
+class DockerfileCopiesPatchFiles(unittest.TestCase):
+    def test_every_kolibri11_patch_is_copied_into_every_image(self):
+        # the preflight reads patches from the repository, the image build only sees what COPY brings in
+        for dockerfile in sorted((ROOT / 'dockerfiles').glob('Dockerfile.cuda*')):
+            copied = ' '.join(l for l in dockerfile.read_text().splitlines() if l.startswith('COPY'))
+            for patch in (ROOT / 'patches' / 'kolibri11').glob('*.patch'):
+                self.assertIn(patch.name, copied, f'{dockerfile.name} does not COPY {patch.name}')
+
+
 if __name__ == '__main__':
     unittest.main()
