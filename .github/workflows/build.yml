@@ -25,6 +25,10 @@ on:
         description: 'CUDA toolkit of the cuda12-maxwell image (default 12.0.1; e.g. 12.8.1 to match the CUDA runtime of stock Ollama)'
         required: false
         default: ''
+      image_tag:
+        description: 'Optional custom alias for this run, e.g. v2: every image additionally receives <variant>-<image_tag>. Official version tags are never touched.'
+        required: false
+        default: ''
       bonsai_max_layer:
         description: 'Bisection only: apply the Bonsai layers 001..N (default all)'
         required: false
@@ -69,8 +73,9 @@ env:
 jobs:
   prepare:
     # Releases come from the default branch. A manual dispatch from another branch is allowed only for
-    # Bonsai builds: those images carry candidate tags only and never move the `<variant>-<version>` tags.
-    if: inputs.retag_version == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.bonsai == 'ON'))
+    # Bonsai builds or builds with a custom `image_tag`: those images carry candidate and alias tags only
+    # and never move the `<variant>-<version>` tags.
+    if: inputs.retag_version == '' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && (inputs.bonsai == 'ON' || inputs.image_tag != '')))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -100,6 +105,19 @@ jobs:
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 1
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "short=${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - name: Preflight - do the patch series still apply to this upstream release?
+        # Seconds instead of hours: a moved patch anchor fails here, before three image builds are started.
+        # Source only (no compilation); every variant runs the patch steps of its own Dockerfile.
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=0
+          for variant in cuda11-kepler cuda12-maxwell cuda13-ampere; do
+            python3 -I scripts/preflight-patches.py --ollama "$VERSION" --variant "$variant" --bonsai "$BONSAI" || status=1
+          done
+          exit $status
       - name: Resolve build matrix and configured hardware gates
         id: matrix
         env:
@@ -154,9 +172,11 @@ jobs:
             JOBS=4
           # Every build from the default branch is also tagged with its Ollama version (`<variant>-<version>`, e.g. cuda12-maxwell-0.40.0).
           # A rebuild on the same Ollama version moves this tag; the immutable reference stays the candidate tag and its digest.
+          # A manual dispatch with `image_tag` additionally sets `<variant>-<image_tag>` on every variant (moving alias, never an official version tag).
           tags: |
             ${{ env.IMAGE }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}-native
             ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && format('{0}:{1}-{2}', env.IMAGE, matrix.variant, needs.prepare.outputs.short) || '' }}
+            ${{ inputs.image_tag != '' && format('{0}:{1}-{2}', env.IMAGE, matrix.variant, inputs.image_tag) || '' }}
           cache-from: type=gha,scope=${{ env.BONSAI == 'ON' && 'bonsai' || 'plain' }}-${{ matrix.variant }}-v2
           cache-to: type=gha,scope=${{ env.BONSAI == 'ON' && 'bonsai' || 'plain' }}-${{ matrix.variant }}-v2,mode=max,ignore-error=true
           labels: |

@@ -251,7 +251,9 @@ class CompatibilityGuards(unittest.TestCase):
             self.assertEqual((base / 'common' / 'common.h').read_text(), 'unrelated\n')
             # a tree in which every anchor occurs exactly once
             sources = {}
-            for rel, old, _ in module.EDITS:
+            for rel, old, new in module.EDITS:
+                if old is None:  # alternatives for different llama.cpp versions: any one anchor will do
+                    old = new[-1][0]
                 sources[rel] = sources.get(rel, '') + old
             for rel, text in sources.items():
                 (base / rel).parent.mkdir(parents=True, exist_ok=True)

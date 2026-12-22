@@ -1,0 +1,26 @@
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cinttypes>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <future>
+ #include <regex>
+@@ -1512,7 +1513,14 @@
+         return NULL;
+     }
+ 
+-    if (flags & TENSOR_READ_LAZY) {
++    // Keep routed experts file-backed on memory-constrained Qwen4 hosts.
++    // Shared experts and router weights retain their original placement.
++    const char * expert_paging = std::getenv("LLAMA_QWEN4_PAGED_EXPERTS");
++    const bool page_experts = tn.arch == LLM_ARCH_QWEN4EXP &&
++        expert_paging && std::strcmp(expert_paging, "1") == 0 &&
++        (tn.tensor == LLM_TENSOR_FFN_GATE_EXPS || tn.tensor == LLM_TENSOR_FFN_UP_EXPS ||
++         tn.tensor == LLM_TENSOR_FFN_GATE_UP_EXPS || tn.tensor == LLM_TENSOR_FFN_DOWN_EXPS);
++    if ((flags & TENSOR_READ_LAZY) || page_experts) {
+         // the decision must not depend on the load mode, or the memory-fit pass (no_alloc, no mmap)
+         is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()));
+     }

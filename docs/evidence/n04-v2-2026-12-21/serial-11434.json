@@ -1,0 +1,146 @@
+{
+  "start": "2026-12-20T23:26:50.710908+00:00",
+  "version": "0.40.22",
+  "model": "qwen4:35b-a3b",
+  "seed": 211225,
+  "context_requested": 262144,
+  "words": 384,
+  "port": "11434",
+  "resident": false,
+  "tokens": 64,
+  "requests": [
+    {
+      "prompt_eval_count": 448,
+      "eval_count": 64,
+      "prompt_eval_duration": 1355432000,
+      "eval_duration": 943598000,
+      "load_duration": 5868842,
+      "ttft_s": 1.7035049930000241,
+      "wall_s": 2.6473872300002768,
+      "decode_tps": 67.82549348345376,
+      "output_hash": "08e38d1d6bb2e465bfc366d12c97c1dcb1418aec904e26341f07e50218120a31",
+      "prefill_tps": 330.5219295398072,
+      "followup": {
+        "prompt_eval_count": 531,
+        "eval_count": 16,
+        "prompt_eval_duration": 823826000,
+        "eval_duration": 231714000,
+        "load_duration": 2706600,
+        "ttft_s": 0.831380614000409,
+        "wall_s": 1.0633048160007093,
+        "decode_tps": 69.05064001311962
+      }
+    },
+    {
+      "prompt_eval_count": 447,
+      "eval_count": 64,
+      "prompt_eval_duration": 1321436000,
+      "eval_duration": 933313000,
+      "load_duration": 1545761,
+      "ttft_s": 1.6814400250004837,
+      "wall_s": 2.6149758669998846,
+      "decode_tps": 68.5729224815255,
+      "output_hash": "53ed9b0d1708f925eb6b7945c8a2e3e238aeebd76a3bdb0fa9d2add80c71b6d3",
+      "prefill_tps": 338.26836865349514,
+      "followup": {
+        "prompt_eval_count": 530,
+        "eval_count": 16,
+        "prompt_eval_duration": 802799000,
+        "eval_duration": 232042000,
+        "load_duration": 1812886,
+        "ttft_s": 0.8098102940002718,
+        "wall_s": 1.041917782999917,
+        "decode_tps": 68.95303436446851
+      }
+    },
+    {
+      "prompt_eval_count": 445,
+      "eval_count": 64,
+      "prompt_eval_duration": 1316222000,
+      "eval_duration": 934863000,
+      "load_duration": 1638990,
+      "ttft_s": 1.676040078999904,
+      "wall_s": 2.6105661049996343,
+      "decode_tps": 68.45922878539422,
+      "output_hash": "1d5b6bb7fa5b6a07e5e5f89b31bf65ccefd0fcf950dd9a787ea99cb6c835f03f",
+      "prefill_tps": 338.0888634288137,
+      "followup": {
+        "prompt_eval_count": 529,
+        "eval_count": 16,
+        "prompt_eval_duration": 816407000,
+        "eval_duration": 231982000,
+        "load_duration": 2974375,
+        "ttft_s": 0.8250574359999518,
+        "wall_s": 1.0575263489999998,
+        "decode_tps": 68.97086842944711
+      }
+    },
+    {
+      "prompt_eval_count": 443,
+      "eval_count": 64,
+      "prompt_eval_duration": 1312133000,
+      "eval_duration": 932518000,
+      "load_duration": 3635053,
+      "ttft_s": 1.6738751450002383,
+      "wall_s": 2.6069938600003297,
+      "decode_tps": 68.6313829867091,
+      "output_hash": "0dc2a9f9fb7046ab3aeeea2e81b710189e27b777d552798785efd6cff6c6d523",
+      "prefill_tps": 337.6182140072691,
+      "followup": {
+        "prompt_eval_count": 527,
+        "eval_count": 16,
+        "prompt_eval_duration": 806235000,
+        "eval_duration": 232544000,
+        "load_duration": 2982185,
+        "ttft_s": 0.8151422599994476,
+        "wall_s": 1.0479605579994313,
+        "decode_tps": 68.8041832943443
+      }
+    },
+    {
+      "prompt_eval_count": 445,
+      "eval_count": 64,
+      "prompt_eval_duration": 1315824000,
+      "eval_duration": 944011000,
+      "load_duration": 3328389,
+      "ttft_s": 1.6776672310006688,
+      "wall_s": 2.62201824100066,
+      "decode_tps": 67.79582017582422,
+      "output_hash": "af7221d38d7e0f2f76a0ffd11e30463a6a345a7e2ca8168e810eabc80ee39e12",
+      "prefill_tps": 338.1911258648573,
+      "followup": {
+        "prompt_eval_count": 529,
+        "eval_count": 16,
+        "prompt_eval_duration": 806525000,
+        "eval_duration": 233244000,
+        "load_duration": 3464326,
+        "ttft_s": 0.815636674000416,
+        "wall_s": 1.0485614199997144,
+        "decode_tps": 68.59769168767471
+      }
+    }
+  ],
+  "digest": "f907ff225078ac534e30d463c11a00fac2baed4dedd74825839cd1d1306d3db1",
+  "context_length": 262144,
+  "size": 26171041379,
+  "size_vram": 26171041379,
+  "warmup": {
+    "prompt_eval_count": 79,
+    "eval_count": 8,
+    "prompt_eval_duration": 957785000,
+    "eval_duration": 142352000,
+    "load_duration": 119982028824,
+    "ttft_s": 120.94475264099947,
+    "wall_s": 121.0867846909996,
+    "decode_tps": 56.198718669214344,
+    "output_hash": "4b8d33a1ee511d33585c6990e1409e7129dfa79040e40b9ee3a030440ba3c5e7",
+    "prefill_tps": 82.48197664402763
+  },
+  "median": {
+    "ttft_s": 1.6776672310006688,
+    "prefill_tps": 338.0888634288137,
+    "decode_tps": 68.45922878539422,
+    "wall_s": 2.6149758669998846,
+    "followup_ttft_s": 0.815636674000416
+  }
+}

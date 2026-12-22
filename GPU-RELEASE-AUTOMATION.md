@@ -14,8 +14,39 @@ pass or candidate build as hardware qualification or a deployed release.
 2. Build candidates from that Ollama version for CUDA 11, 12 and 13. `BONSAI`
    defaults to `OFF`; with the repository variable `OLLAMA_BONSAI=ON` (or the
    dispatch input `bonsai`) the Bonsai compatibility patches and GGUF tests run as well.
+   A manual dispatch may add `image_tag` (e.g. `v2`): every image then also
+   receives the moving alias `<variant>-<image_tag>`; official version tags stay untouched.
+   A dispatch with `image_tag` is allowed from any branch (candidate and alias tags only).
    Applying the patches and compilation must all succeed. An incompatible upstream
    release stops here.
+   The `prepare` job runs `scripts/preflight-patches.py` first (a few minutes, source only): it
+   clones the release and the llama.cpp commit it pins, applies Ollama's compat patch and then every
+   patch step of each Dockerfile in order. A moved anchor fails the run before any image build starts.
+   Run it locally with
+   `python3 -I scripts/preflight-patches.py --variant cuda12-maxwell --ollama v0.40.25 --bonsai OFF`.
+
+   Verified pins (preflight passes for all three variants):
+
+   | Ollama | llama.cpp | Bonsai series |
+   |---|---|---|
+   | v0.40.22 | b13085 | full: layers 001-023 (`patches/bonsai/llama`) |
+   | v0.40.25 | b13494 | base only: layers 001-003 (`patches/bonsai/llama-b13494`) |
+
+   `patch-llama-bonsai.py` picks the series per source tree: a tree with
+   `ggml-cuda/quantize-types.cuh` (the layout since b13269) uses the sibling directory
+   `llama-b13494`, older trees keep `llama`.
+
+   The b13494 base series provides the Prism types (PQ2_0, PTQ1_0, PQ1_0, PQ2_0M), the CPU path and the
+   CUDA dequantize, get_rows and MMVQ paths. It reuses the PTQ1_0 type, quantizer and generic CPU dot
+   product that upstream now carries. Its output is correct but slower than the full series, mainly in
+   prompt processing: the MMQ, Maxwell and Ampere layers 004-020 and 022 are **not** ported. They rewrite
+   the MMQ code that upstream reorganised (`mmq-config-*`, new `ggml_cuda_mmq_util_funcs` signature) and
+   a wrong port would give silently wrong results, so each needs hardware validation first. Layer 021
+   (scheduler hash set) is obsolete: upstream now resizes the table. Layers 018, 019 and 023 are
+   performance work for the Tesla M10 and Qwen4 and are not needed for correctness.
+   Kolibri 1.1 has its own patch for the renamed layout
+   (`patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch`, llama.cpp >= b13269).
+
 3. Run Bonsai plus a separate ordinary GGUF model on real K80, M10, M60 and
    RTX hardware. Maxwell and RTX must pass Q8_0 and Q4_0 tests; K80 uses F16.
    Evidence names the immutable image digest and actual hardware UUIDs.

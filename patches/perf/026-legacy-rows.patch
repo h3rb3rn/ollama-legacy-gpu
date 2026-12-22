@@ -1,0 +1,60 @@
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -752,7 +752,7 @@
+     return 1;
+ }
+ 
+-template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false>
++template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false, int override_rows = 0>
+ __launch_bounds__(calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters)*ggml_cuda_get_physical_warp_size(), 1)
+ static __global__ void mul_mat_vec_q(
+         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
+@@ -771,7 +771,7 @@
+     constexpr int vdr = get_vdr_mmvq(type);
+     constexpr mmvq_parameter_table_id table_id = get_device_table_id();
+     constexpr int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters);
+-    constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
++    constexpr int rows_per_cuda_block = override_rows ? override_rows : calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+ 
+     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+@@ -1296,6 +1296,39 @@
+     constexpr int vdr                   = get_vdr_mmvq(type);
+     const int     blocks_per_row_x      = ncols_x / qk;
+     const int     blocks_per_iter_1warp = vdr * warp_size / qi;
++
++    // Alternate row grouping only for ordinary, aligned one-column K-quants.
++    // Do not change the reduction order, small-K specialization or fused paths.
++    if constexpr (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) {
++        constexpr int warps = calc_nwarps(type, 1, MMVQ_PARAMETERS_GENERIC);
++        if (ncols_dst == 1 && (cc == 370 || cc == 520) &&
++            !fusion.gate && !fusion.x_bias && !fusion.gate_bias && !fusion.shared_up &&
++            blocks_per_row_x >= warps * blocks_per_iter_1warp) {
++            static const auto enabled = [](const char * name) {
++                const char * env = getenv(name);
++                return env && env[0] == '1' && !env[1];
++            };
++            static const bool k80 = enabled("GGML_CUDA_KEPLER_MMVQ");
++            static const bool m60 = enabled("GGML_CUDA_M60_MMVQ");
++            const auto launch_rows = [&](auto tag) {
++                constexpr int rows = decltype(tag)::value;
++                const dim3 grid(nrows_x / rows, nchannels_dst, nsamples_dst);
++                const ggml_cuda_kernel_launch_params params(grid, dim3(warp_size, warps), 0, stream);
++                ggml_cuda_kernel_launch(mul_mat_vec_q<type, 1, false, false, false, rows>, params,
++                    vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
++                    channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd,
++                    stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
++            };
++            if (cc == 370 && k80 && nrows_x % 2 == 0) {
++                launch_rows(std::integral_constant<int, 2>{});
++                return;
++            }
++            if (cc == 520 && m60 && nrows_x % 4 == 0) {
++                launch_rows(std::integral_constant<int, 4>{});
++                return;
++            }
++        }
++    }
+ 
+     const auto should_use_small_k = [&](int c_ncols_dst) {
+         // When K is small, increase rows_per_block to match nwarps so each warp has more work to do

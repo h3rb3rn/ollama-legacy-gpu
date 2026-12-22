@@ -1,0 +1,38 @@
+[
+  {
+    "model": "Qwen3.5-4B-Q4_K_M",
+    "type_k": "q8_0",
+    "type_v": "q8_0",
+    "cells": 8192,
+    "layers": 8,
+    "kv_mib": 136.0,
+    "recurrent_mib": 50.25
+  },
+  {
+    "model": "Qwen3.5-4B-Q4_K_M",
+    "type_k": "q4_0",
+    "type_v": "q4_0",
+    "cells": 8192,
+    "layers": 8,
+    "kv_mib": 72.0,
+    "recurrent_mib": 50.25
+  },
+  {
+    "model": "Ternary-Bonsai-2.5-27B-PTQ1_0",
+    "type_k": "q8_0",
+    "type_v": "q8_0",
+    "cells": 8192,
+    "layers": 16,
+    "kv_mib": 272.0,
+    "recurrent_mib": 149.62
+  },
+  {
+    "model": "Ternary-Bonsai-2.5-27B-PTQ1_0",
+    "type_k": "q4_0",
+    "type_v": "q4_0",
+    "cells": 8192,
+    "layers": 16,
+    "kv_mib": 144.0,
+    "recurrent_mib": 149.62
+  }
+]

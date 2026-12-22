@@ -1,0 +1,43 @@
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -25,6 +25,10 @@
+ 
+ #include <assert.h>
+ #include <errno.h>
++#if defined(__ANDROID__)
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ #include <time.h>
+ #include <math.h>
+ #include <stdlib.h>
+@@ -1865,6 +1869,29 @@
+                 matrix_row_counts[i02] += 1;
+             }
+         }
++#if defined(__ANDROID__)
++        // For single-token decode, queue the selected expert slices before the workers consume them.
++        const char * prefetch = getenv("GGML_ANDROID_EXPERT_READAHEAD");
++        if (prefetch && strcmp(prefetch, "1") == 0 && ids->ne[1] == 1 &&
++                strstr(src0->name, "_exps.weight") && ggml_is_contiguous(src0)) {
++            const long page = sysconf(_SC_PAGESIZE);
++            if (page > 0) {
++                for (int64_t expert = 0; expert < n_as; ++expert) {
++                    if (matrix_row_counts[expert] == 0) continue;
++                    uintptr_t start = (uintptr_t) src0->data + expert * nb02;
++                    uintptr_t end = start + nb02;
++                    start -= start % (uintptr_t) page;
++                    // The weights remain readable even when the kernel declines the advice.
++                    if (madvise((void *) start, end - start, MADV_WILLNEED) == 0) {
++                        static atomic_flag logged = ATOMIC_FLAG_INIT;
++                        if (!atomic_flag_test_and_set(&logged)) {
++                            fprintf(stderr, "expert readahead active for %s (%zu bytes)\n", src0->name, (size_t) nb02);
++                        }
++                    }
++                }
++            }
++        }
++#endif
+     }
+ 
+     // reset current_chunk

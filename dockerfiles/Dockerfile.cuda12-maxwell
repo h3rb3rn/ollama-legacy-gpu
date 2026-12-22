@@ -85,7 +85,7 @@ COPY scripts/patch-llama-nccl-config.py /tmp/patch-llama-nccl-config.py
 COPY scripts/patch-llama-kolibri1.py /tmp/scripts/patch-llama-kolibri1.py
 COPY patches/kolibri1/kolibri1-llama.cpp.patch /tmp/patches/kolibri1/kolibri1-llama.cpp.patch
 COPY scripts/patch-llama-kolibri11.py /tmp/scripts/patch-llama-kolibri11.py
-COPY patches/kolibri11/kolibri11-llama.cpp.patch /tmp/patches/kolibri11/kolibri11-llama.cpp.patch
+COPY patches/kolibri11/kolibri11-llama.cpp.patch patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch /tmp/patches/kolibri11/
 COPY scripts/patch-llama-jev-decision.py /tmp/scripts/patch-llama-jev-decision.py
 COPY scripts/patch-llama-input-gpu.py    /tmp/patch-llama-input-gpu.py
 COPY scripts/patch-ollama-fa.py           /tmp/patch-ollama-fa.py
@@ -197,6 +197,18 @@ RUN python3 /tmp/patch-llama-jinja-tojson.py /src
 # CUDA graphs on CC < 7.0, opt-in via GGML_CUDA_GRAPHS_LEGACY=1 (Gap 3: host-bound decode on Maxwell)
 RUN python3 /tmp/patch-llama-cuda-graphs-legacy.py /src
 
+# Optional experiments target the pinned llama.cpp b13085. The stock build
+# does not require the new patch anchors or add any runner settings.
+ARG ADAPTIVE_GPU=OFF
+COPY patches/perf /tmp/perf
+COPY scripts/patch-adaptive.py scripts/bench-links.cu /tmp/
+RUN case "$ADAPTIVE_GPU" in \
+      ON) test "$(cat LLAMA_CPP_VERSION)" = b13085 && \
+          if [ "$BONSAI" != ON ]; then rm /tmp/perf/028-bonsai-swiglu.patch; fi && \
+          python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/perf && \
+          nvcc -std=c++17 /tmp/bench-links.cu -o /tmp/bench-links ;; \
+      OFF) ;; *) exit 2 ;; esac
+
 # Step 3: cmake build + install
 # NOTE: No --component filter → installs llama-server binary + CUDA libs.
 # --component llama-server only installs .so files, not the binary itself.
@@ -254,6 +266,9 @@ RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 RUN python3 /tmp/patch-ollama-minimal-gpus.py /src
 # GPU discovery: 120 s instead of 30 s (OLLAMA_GPU_DISCOVERY_TIMEOUT).
 RUN python3 /tmp/patch-ollama-discovery-timeout.py /src
+RUN if [ "$ADAPTIVE_GPU" = ON ]; then \
+      python3 /tmp/patch-adaptive.py /src /tmp/perf/adaptive.go && \
+      cp /tmp/bench-links /runtime/bench-links; fi
 # 4. Discovery: resolve CC by CUDA index and skip devices whose CC cannot be verified
 #    against the compiled architectures (no more blind load -> "no kernel image").
 RUN python3 /tmp/patch-ollama-discovery.py /src

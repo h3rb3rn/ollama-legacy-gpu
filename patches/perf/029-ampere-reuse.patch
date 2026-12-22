@@ -1,0 +1,79 @@
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -1978,6 +1978,41 @@
+ 
+     ggml_tensor * node = cgraph->nodes[i];
+ 
++    // Keep quantized activations live for exactly two adjacent, equal-layout
++    // projections. No pointer cache survives an op, stream change or graph replay.
++    static const bool pair_q8 = [] {
++        const char * v = getenv("GGML_CUDA_AMPERE_INT8_PREFILL");
++        return v && v[0] == '1' && !v[1];
++    }();
++    if (pair_q8 && node->op == GGML_OP_MUL_MAT && i + 1 < cgraph->n_nodes &&
++        ggml_cuda_info().devices[cuda_ctx->device].cc == GGML_CUDA_CC_AMPERE_GA10X &&
++        cuda_ctx->stream_context().concurrent_events.empty() &&
++        (i + 2 == cgraph->n_nodes || cgraph->nodes[i + 2]->op != GGML_OP_GLU)) {
++        ggml_tensor * next = cgraph->nodes[i+1];
++        const ggml_tensor * w = node->src[0];
++        const ggml_tensor * y = node->src[1];
++        const int outputs[] = {i, i+1};
++        const ggml_op ops[] = {GGML_OP_MUL_MAT, GGML_OP_MUL_MAT};
++        if (next->op == GGML_OP_MUL_MAT && next->src[1] == y && next->src[0]->type == w->type &&
++            (w->type == GGML_TYPE_Q8_0 || w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K) &&
++            y->type == GGML_TYPE_F32 && y->ne[1] >= 64 && ggml_is_matrix(y) && ggml_is_matrix(w) &&
++            node->type == GGML_TYPE_F32 && next->type == node->type &&
++            ggml_are_same_shape(w, next->src[0]) && ggml_are_same_stride(w, next->src[0]) &&
++            ggml_are_same_shape(node, next) && ggml_are_same_stride(node, next) &&
++            ggml_is_contiguous(w) && ggml_is_contiguous(node) && ggml_is_contiguous(y) &&
++            !ggml_get_src_scale(node, 0) && !ggml_get_src_scale(next, 0) &&
++            !ggml_get_src_scale(node, 1) && !ggml_get_src_scale(next, 1) &&
++            ggml_prec_get_src(node, 1) == ggml_prec_get_src(next, 1) &&
++            ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
++            ggml_backend_buffer_get_usage(next->src[0]->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
++            ggml_cuda_should_use_mmq(w->type, GGML_CUDA_CC_AMPERE_GA10X, y->ne[1], 0) &&
++            ggml_can_fuse_subgraph(cgraph, i, 2, ops, outputs, 2) &&
++            ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 2)) {
++            ggml_cuda_mul_mat_q(*cuda_ctx, w, y, nullptr, node, nullptr, next);
++            return 1;
++        }
++    }
++
+     // a scaled matmul only takes part in the gate/up/GLU fusion, which passes its weight scale on
+     const bool scaled_mm = (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && ggml_get_src_scale(node, 0);
+ 
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -1753,7 +1753,7 @@
+ 
+ void ggml_cuda_mul_mat_q(
+         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
+-        const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
++        const ggml_cuda_mm_fusion_args_host * fusion = nullptr, ggml_tensor * sibling = nullptr);
+ 
+ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts);
+ 
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -185,7 +185,7 @@
+ 
+ void ggml_cuda_mul_mat_q(
+         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
+-        const ggml_cuda_mm_fusion_args_host * fusion) {
++        const ggml_cuda_mm_fusion_args_host * fusion, ggml_tensor * sibling) {
+     GGML_ASSERT(        src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16);
+     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
+@@ -329,6 +329,12 @@
+             ne03, ne13, s03, s13, s3,
+             ntj, J_best, fusion_device};
+         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
++        if (sibling) {
++            mmq_args second = args;
++            second.x = (const char *) sibling->src[0]->data;
++            second.dst = (float *) sibling->data;
++            ggml_cuda_mul_mat_q_switch_type(ctx, second, stream, prec_src1);
++        }
+         return;
+     }
+ 
