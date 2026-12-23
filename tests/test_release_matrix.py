@@ -15,6 +15,13 @@ class ToolkitRouting(unittest.TestCase):
     def test_k80_retains_cuda11(self):
         self.assertEqual(matrix.select(self.rows, [37, 37]), 'cuda11-kepler')
 
+    def test_gt710_cc35_gets_cuda11(self):
+        # GT 710 (GK208, CC 3.5) is the oldest supported target; CUDA 12 dropped Kepler.
+        self.assertEqual(matrix.select(self.rows, [35]), 'cuda11-kepler')
+
+    def test_gt710_mixed_with_maxwell_stays_on_cuda11(self):
+        self.assertEqual(matrix.select(self.rows, [35, 37, 50]), 'cuda11-kepler')
+
     def test_maxwell_and_pascal_require_cuda12(self):
         self.assertEqual(matrix.select(self.rows, [50, 52, 61]), 'cuda12-maxwell')
 
