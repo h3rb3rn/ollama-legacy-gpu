@@ -52,6 +52,7 @@ All changes are applied as patch scripts at build time and fail closed (a moved 
 | **Bonsai ternary/2-bit models** | `PQ2_0` / `PTQ1_0` tensor types on CPU, Maxwell, Pascal and RTX, with fused prefill GEMMs and decode kernels | layers 001-019 ([BONSAI.md](BONSAI.md)) |
 | **Multi-GPU placement** | greedy layer fill by bandwidth, dynamic GPU pool per model load, tier fitting, up to 12 GPUs per instance, layout cache | `patch-ollama-dynamic-pool.py`, `patch-llama-tier-fitting.py` |
 | **Environment passthrough** | `OLLAMA_NUM_GPU`, `OLLAMA_LOAD_MODE`, `OLLAMA_USE_MLOCK`, `OLLAMA_LLAMA_SERVER_ARGS` reach llama-server (stock drops them) | `patch-ollama-env-passthrough.py` |
+| **KV cache on disk** (default on) | prompt KV state is written to disk and reused after a model unload or restart (llama-server `--cache-disk`) | `patch-ollama-kv-cache-disk.py` |
 | **Parallel slots** | `OLLAMA_NUM_PARALLEL` defaults to the number of GPUs of the instance | entrypoint |
 | **Sampling and batching** | GPU-side backend sampling, batch size 512 honoured, 2x scheduler hash set | layers 019, 021, `patch-ollama-batch.py` |
 | **Models stock cannot run** | `phi4:14b`, Kolibri-1 on 12 GPUs, qwen4 QSA attention, RPC pooling of GPUs across hosts | layers 021, 023, `patch-ollama-rpc.py` |
@@ -106,6 +107,9 @@ Version tags: [docs/VERSIONING.md](docs/VERSIONING.md).
 | `LLAMA_ARG_FIT_TARGET` | fit reserve per GPU in MiB (upstream variable; `256` keeps expert tensors such as `ffn_down_exps`, ~211 MiB, out of host memory) |
 | `OLLAMA_NUM_PARALLEL` | request slots of the instance; **default = number of GPUs of the instance** (entrypoint, only when unset). Each slot has its own KV cache (`n_ctx = num_ctx x parallel`): instances that need the VRAM for one long context set `1` or lower `OLLAMA_CONTEXT_LENGTH`. Measured: 1 Tesla M10, `qwen3.5:9b`, 4 requests: 7.4 -> 11.5 tok/s (`1` -> `4`) |
 | `OLLAMA_NUM_PARALLEL_CAP` | upper limit of the automatic `OLLAMA_NUM_PARALLEL` (unset: no limit) |
+| `OLLAMA_KV_CACHE_DISK` | disk prompt cache, **on by default**; `0` disables it. The files contain the prompts of all users of the instance. A state is written when it drops out of the RAM prompt cache or when the runner stops cleanly (not on a crash); set `stop_grace_period: 2m` in Compose so that `docker stop` does not cut off large states |
+| `OLLAMA_KV_CACHE_DIR` | directory of the disk prompt cache (default: `kv-cache` next to the model directory, `/root/.ollama/kv-cache` in the images) |
+| `OLLAMA_KV_CACHE_DISK_MAX_SIZE` | size limit in MiB, oldest files are removed first (default `51200`, `-1` = no limit) |
 | `OLLAMA_LOAD_MODE` | `auto`, `mmap`, `mlock`, `mmap+mlock`, `dio`, `none`: replaces the `--load-mode` that Ollama passes to llama-server |
 | `OLLAMA_USE_MLOCK` | `1` = `OLLAMA_LOAD_MODE=mmap+mlock` (unless the model must not use mmap) |
 | `OLLAMA_NUM_GPU` | layers on the GPU when the request does not set `num_gpu` (`0` = CPU only) |

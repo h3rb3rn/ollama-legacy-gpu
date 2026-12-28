@@ -164,6 +164,16 @@ export OLLAMA_HOST="0.0.0.0:${OLLAMA_INTERNAL_PORT}"
 /usr/bin/ollama "$@" &
 OLLAMA_PID=$!
 
+# The shell is PID 1: forward docker stop, so that Ollama can write the KV cache to disk before it exits
+stop_ollama() {
+    trap '' TERM INT
+    kill -TERM "$OLLAMA_PID" 2>/dev/null || true
+    local rc=0
+    wait "$OLLAMA_PID" || rc=$?
+    exit "$rc"
+}
+trap stop_ollama TERM INT
+
 # ── Step 3: Wait for API ready ────────────────────────────────────────────────
 echo "[entrypoint] Waiting for Ollama API..."
 WAIT_SECS=0

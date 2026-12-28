@@ -64,6 +64,7 @@ COPY scripts/patch-ollama-batch.py        /tmp/patch-ollama-batch.py
 COPY scripts/patch-ollama-env-passthrough.py /tmp/patch-ollama-env-passthrough.py
 COPY scripts/patch-ollama-minimal-gpus.py /tmp/patch-ollama-minimal-gpus.py
 COPY scripts/patch-ollama-discovery-timeout.py /tmp/patch-ollama-discovery-timeout.py
+COPY scripts/patch-ollama-kv-cache-disk.py /tmp/patch-ollama-kv-cache-disk.py
 COPY scripts/patch-ollama-discovery.py    /tmp/patch-ollama-discovery.py
 COPY scripts/patch-ollama-mtp-default.py  /tmp/patch-ollama-mtp-default.py
 COPY scripts/patch-llama-bonsai.py /tmp/patch-llama-bonsai.py
@@ -213,6 +214,7 @@ RUN python3 /tmp/patch-ollama-env-passthrough.py /src
 RUN python3 /tmp/patch-ollama-minimal-gpus.py /src
 # GPU discovery: 120 s instead of 30 s (OLLAMA_GPU_DISCOVERY_TIMEOUT).
 RUN python3 /tmp/patch-ollama-discovery-timeout.py /src
+RUN python3 /tmp/patch-ollama-kv-cache-disk.py /src
 RUN if [ "$ADAPTIVE_GPU" = ON ]; then \
       python3 /tmp/patch-adaptive.py /src /tmp/perf/adaptive.go && \
       cp /tmp/bench-links /runtime/bench-links; fi
