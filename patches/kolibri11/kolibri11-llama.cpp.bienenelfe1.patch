@@ -150,6 +150,24 @@ index ec13260..18bd654 100644
  }
  
  template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool bias_indexed, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V>
+@@ -2164,13 +2166,16 @@
+ #endif // defined(GGML_USE_HIP)
+     fattn_kernel_t fattn_kernel;
+     bool use_sparse = false;
+     if (logit_softcap == 0.0f) {
+         constexpr bool use_logit_softcap = false;
+ #if !defined(GGML_USE_MUSA)
+-        if constexpr (ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, ncols1, ncols2)) {
++        // [kolibri11] the sparse gather does not implement the indexed bias, so the DKQ 128 sparse
++        // variants above and the indexed-bias variant (upstream instantiates it for DKQ 64/128
++        // since b13665) must never be combined: static_assert(!bias_indexed || !use_sparse).
++        if constexpr (!bias_indexed && ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, ncols1, ncols2)) {
+             if (ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, ncols1, ncols2)) {
+                 constexpr bool use_sparse_kernel = true;
+                 fattn_kernel = flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, use_logit_softcap, bias_indexed, V_is_K_view, use_sparse_kernel, type_K, type_V>;
+                 use_sparse = true;
+ 
+                 static bool shared_memory_limit_raised[GGML_CUDA_MAX_DEVICES] = {false};
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
 index e57a2c3..0c8f9b5 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
