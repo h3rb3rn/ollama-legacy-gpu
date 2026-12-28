@@ -134,11 +134,12 @@ class BonsaiSeriesSelection(unittest.TestCase):
 
     def test_shipped_b13494_series_is_complete_and_ordered(self):
         names = sorted(p.name for p in (ROOT / 'patches' / 'bonsai' / 'llama-b13494').glob('*.patch'))
-        # base types (001-003) plus the b13665-applicable Maxwell/perf layers; the
+        # base types (001-003) plus the b13665-applicable Maxwell/perf layers; 006
+        # (cublas-slabs) needs the unported maxwell-planar 005 and is left out; the
         # bonsai-codec layers (004/005/007/008/009/011/014/015/016/017) and the
         # M10-only wide-load (022) still need porting to b13665 and are not shipped.
         self.assertEqual([n[:3] for n in names],
-                         ['001', '002', '003', '006', '010', '012', '013',
+                         ['001', '002', '003', '010', '012', '013',
                           '018', '019', '020', '021', '023'])
 
 
