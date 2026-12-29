@@ -1,0 +1,15 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 019f4141c..add654a9a 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2558,7 +2558,9 @@ ggml_backend_sched_t ggml_backend_sched_new(
+     sched->n_backends = n_backends;
+     sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
+ 
+-    ggml_backend_sched_set_graph_size(sched, graph_size);
++    // [bs-m10] size*2 from the start: a table of exactly graph_size entries can be full in the split pass
++    // (reproducible with phi4:14b on stock Ollama 0.40.x). ggml_backend_sched_fit_graph grows it further if needed.
++    ggml_backend_sched_set_graph_size(sched, graph_size*2);
+ 
+     sched->graph_size      = 0;
+     sched->prev_graph_size = 0;

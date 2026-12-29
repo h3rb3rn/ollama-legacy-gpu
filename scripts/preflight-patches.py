@@ -28,7 +28,7 @@ VARIANT_DIR = {"cuda11-kepler": "cuda_v11", "cuda12-maxwell": "cuda_v12", "cuda1
 
 # RUN python3 /tmp/patch-x.py /src [args]            (unconditional)
 # RUN if [ "${BONSAI}" = ON ]; then python3 ... fi   (conditional on a build argument)
-STEP = re.compile(r"python3 /tmp/(?:scripts/)?(patch-[\w-]+\.py)\s+(/src)\b([^;\n]*)")
+STEP = re.compile(r"python3 /tmp/(?:scripts/)?(patch-[\w-]+\.py)\s+(/src)\b([^;&\n]*)")
 CONDITION = re.compile(r'if \[ "?\$\{?(\w+)\}?"? = (\w+) \]')
 
 

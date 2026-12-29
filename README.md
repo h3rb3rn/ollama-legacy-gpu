@@ -81,7 +81,7 @@ Earlier state (2026-10-08): Ollama v0.40.0 / v0.40.1 with `BONSAI=OFF`, `cuda12-
 
 | Class | CUDA | GPUs | Image tags (`ghcr.io/h3rb3rn/ollama-legacy`) |
 |---|---|---|---|
-| **Kepler** `cuda11-kepler` | 11.8 | Tesla K80 (CC 3.7), Maxwell, Pascal GP10x on driver R470; Flash Attention built in | `cuda11-kepler-<ollama version>` |
+| **Kepler** `cuda11-kepler` | 11.8 | Tesla K80 (CC 3.7), GT 710 GK208 (CC 3.5), Maxwell, Pascal GP10x on driver R470; Flash Attention built in | `cuda11-kepler-<ollama version>` |
 | **Maxwell** `cuda12-maxwell` | 12.x | Tesla M10/M60, Pascal, Volta, Turing and newer (mixed hosts, CC 5.0-9.0) | `cuda12-maxwell-<ollama version>`, `bonsai-cuda12-maxwell-v<ollama version>` |
 | **Ampere** `cuda13-ampere` | 13 | Turing GTX 16/RTX 20 through Blackwell (CC 7.5-12.0) | `cuda13-ampere-<ollama version>`, `bonsai-cuda13-ampere-v<ollama version>` |
 
@@ -291,7 +291,7 @@ The authoritative matrix is [presets/gpu-targets.json](presets/gpu-targets.json)
 
 | Variant | Compiled CC | Tesla / data-center examples | GeForce / gamer examples | Runtime status |
 | --- | --- | --- | --- | --- |
-| CUDA11.8 `cuda11-kepler` | 3.7 | Tesla K80 | No GeForce model claimed for CC3.7 | **K80 tested** (published image `cuda11-kepler-0.40.22`, 2026-12-14, 4 dies: `granite-4.1-3b`, `qwen3.6:35b` up to 262144, `qwen4:35b-a3b`; F16 and Q4_0 KV with Flash Attention; Q8_0 KV on a local 0.40.21 build) |
+| CUDA11.8 `cuda11-kepler` | 3.5,3.7 | Tesla K80 | GT 710 (GK208, CC 3.5) | **K80 tested** (published image `cuda11-kepler-0.40.22`, 2026-12-14, 4 dies: `granite-4.1-3b`, `qwen3.6:35b` up to 262144, `qwen4:35b-a3b`; F16 and Q4_0 KV with Flash Attention; Q8_0 KV on a local 0.40.21 build) |
 | CUDA11.8 `cuda11-kepler` | 5.0,5.2 | Tesla M10, M60, M40 | GTX750/750Ti; GTX950/960/970/980/980Ti; Maxwell TITAN X | **Untested with CUDA11**; compiled targets only |
 | CUDA11.8 `cuda11-kepler` | 6.1 | P106-100 | GTX 10 series | **Tested on P106-100** (local build, 2026-12-13): F16/Q4_0 KV with Flash Attention |
 | CUDA12.0 `cuda12-maxwell` | 5.0 | Tesla M10 | GTX750/750Ti | **M10 tested** (four GPUs: `qwen3.6:35b` at 262144 on v0.40.0, 8.8–8.9 tok/s; Bonsai at 190k on the 0.34.1 build); gamer cards untested |

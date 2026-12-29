@@ -1,10 +1,10 @@
 {
   "cuda11-kepler": {
     "dockerfile": "dockerfiles/Dockerfile.cuda11-kepler",
-    "architectures": "37-real;50-real;52-real;61-real",
+    "architectures": "35-real;37-real;50-real;52-real;61-real",
     "flash_attention": "ON",
-    "description": "CUDA 11.8: Kepler K80, Maxwell and Pascal GP10x (hosts limited to driver R470)",
-    "compute_capabilities": [37, 50, 52, 61],
+    "description": "CUDA 11.8: Kepler GK208 (GT 710), K80, Maxwell and Pascal GP10x (hosts limited to driver R470)",
+    "compute_capabilities": [35, 37, 50, 52, 61],
     "validation_cache_types": ["f16"]
   },
   "cuda12-maxwell": {

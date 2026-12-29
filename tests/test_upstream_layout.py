@@ -134,7 +134,8 @@ class BonsaiSeriesSelection(unittest.TestCase):
 
     def test_shipped_b13494_series_is_complete_and_ordered(self):
         names = sorted(p.name for p in (ROOT / 'patches' / 'bonsai' / 'llama-b13494').glob('*.patch'))
-        self.assertEqual([n[:3] for n in names], ['001', '002', '003'])
+        older = sorted(p.name for p in (ROOT / 'patches' / 'bonsai' / 'llama').glob('*.patch'))
+        self.assertEqual(names, older)  # no layer of the v0.40.22 fork may be missing
 
 
 if __name__ == '__main__':

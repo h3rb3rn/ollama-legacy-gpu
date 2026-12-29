@@ -30,20 +30,18 @@ pass or candidate build as hardware qualification or a deployed release.
    | Ollama | llama.cpp | Bonsai series |
    |---|---|---|
    | v0.40.22 | b13085 | full: layers 001-023 (`patches/bonsai/llama`) |
-   | v0.40.25 | b13494 | base only: layers 001-003 (`patches/bonsai/llama-b13494`) |
+   | v0.40.25 | b13494 | full: layers 001-023 (`patches/bonsai/llama-b13494`) |
 
    `patch-llama-bonsai.py` picks the series per source tree: a tree with
    `ggml-cuda/quantize-types.cuh` (the layout since b13269) uses the sibling directory
    `llama-b13494`, older trees keep `llama`.
 
-   The b13494 base series provides the Prism types (PQ2_0, PTQ1_0, PQ1_0, PQ2_0M), the CPU path and the
-   CUDA dequantize, get_rows and MMVQ paths. It reuses the PTQ1_0 type, quantizer and generic CPU dot
-   product that upstream now carries. Its output is correct but slower than the full series, mainly in
-   prompt processing: the MMQ, Maxwell and Ampere layers 004-020 and 022 are **not** ported. They rewrite
-   the MMQ code that upstream reorganised (`mmq-config-*`, new `ggml_cuda_mmq_util_funcs` signature) and
-   a wrong port would give silently wrong results, so each needs hardware validation first. Layer 021
-   (scheduler hash set) is obsolete: upstream now resizes the table. Layers 018, 019 and 023 are
-   performance work for the Tesla M10 and Qwen4 and are not needed for correctness.
+   The b13494 series carries every layer of the b13085 series, ported onto the reorganised ggml-cuda
+   sources. Upstream differences the port adapts to: the MUL_MAT code moved to `mm.cu`, MMQ lost
+   `write_back`, MUL_MAT can write BF16 (the wide Maxwell K-quant and Turing/Ampere PTQ1 kernels write
+   F32 only and leave BF16 to the generic kernels), and the scheduler grows its hash table itself
+   (layer 021 still doubles the initial size). The port is compiled for sm_37, sm_52 and sm_86; output
+   and speed need the hardware validation below before a release.
    Kolibri 1.1 has its own patch for the renamed layout
    (`patches/kolibri11/kolibri11-llama.cpp.bienenelfe1.patch`, llama.cpp >= b13269).
 
