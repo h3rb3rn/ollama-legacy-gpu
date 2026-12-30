@@ -1,0 +1,81 @@
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,5 +1,6 @@
+ #include "server-context.h"
+ #include <atomic>
++#include <cstdlib>
+ #include <thread>
+ #include "base64.hpp"
+ #include "server-chat.h"
+@@ -46,6 +47,22 @@
+ #endif
+ 
+ constexpr int HTTP_POLLING_SECONDS = 1;
++
++// Device storage is keyed by sequence, so use it only for the single live
++// speculative snapshot. Never alias prompt history or persisted checkpoints.
++static llama_state_seq_flags speculative_state_flags(const llama_context * ctx) {
++    static const bool device = [] {
++        const char * value = std::getenv("OLLAMA_GPU_CHECKPOINTS");
++        return value && value[0] == '1' && !value[1];
++    }();
++    if (device && ctx && llama_n_seq_max(ctx) == 1) {
++        const auto * model = llama_get_model(ctx);
++        if (llama_model_is_hybrid(model) && llama_model_n_swa(model) == 0) {
++            return LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_ON_DEVICE;
++        }
++    }
++    return LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
++}
+ 
+ static common_speculative_output_limits server_output_limits(const common_params & params) {
+     if (!params.mmproj.path.empty()) {
+@@ -3883,7 +3900,7 @@
+                                 llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
+ 
+                         if (use_ckpt_dft) {
+-                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, speculative_state_flags(ctx_dft));
+                         }
+ 
+                         slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
+@@ -3927,7 +3944,7 @@
+ 
+             if (ctx_dft) {
+                 if (use_ckpt_dft) {
+-                    GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                    GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, speculative_state_flags(ctx_dft)));
+                 }
+ 
+                 if (!llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, ckpt.pos_max + 1, -1)) {
+@@ -3946,7 +3963,7 @@
+                 if (use_ckpt_tgt) {
+                     //const int64_t t_start = ggml_time_us();
+ 
+-                    ckpt.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    ckpt.update_tgt(ctx_tgt, slot.id, speculative_state_flags(ctx_tgt));
+ 
+                     //const int64_t t_total = ggml_time_us() - t_start;
+                     //printf("checkpoint total: %f ms\n", t_total / 1000.0);
+@@ -3958,7 +3975,7 @@
+                 }
+ 
+                 if (use_ckpt_dft) {
+-                    ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    ckpt.update_dft(ctx_dft, slot.id, speculative_state_flags(ctx_dft));
+                 }
+             }
+         });
+@@ -4957,10 +4974,10 @@
+ 
+                         SLT_DBG(slot, "restoring speculative checkpoint (pos_min = %d, pos_max = %d, size = %zu)\n", ckpt.pos_min, ckpt.pos_max, ckpt.size());
+ 
+-                        GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                        GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, speculative_state_flags(slot.ctx_tgt)));
+ 
+                         if (slot.ctx_dft) {
+-                            GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                            GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, speculative_state_flags(slot.ctx_dft)));
+                         }
+ 
+                         slot.mem.seq_rm(slot.id, ckpt.pos_max + 1, -1);

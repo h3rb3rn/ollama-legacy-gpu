@@ -148,14 +148,15 @@ RUN python3 /tmp/patch-llama-jinja-tojson.py /src
 # Kepler (CC 3.x) has no cuBLAS 11 *Ex kernels: use the legacy cublasSgemm path there (issue #3)
 RUN python3 /tmp/patch-llama-kepler-cublas.py /src
 
-# Optional experiments target the pinned llama.cpp b13085. The stock build
+# Optional experiments target the pinned llama.cpp b13085 (patches/perf) or b13494 (patches/perf-b13494). The stock build
 # does not require the new patch anchors or add any runner settings.
 ARG ADAPTIVE_GPU=OFF
 COPY patches/perf /tmp/perf
+COPY patches/perf-b13494 /tmp/perf-b13494
 COPY scripts/patch-adaptive.py scripts/bench-links.cu /tmp/
 RUN case "$ADAPTIVE_GPU" in \
-      ON) test "$(cat LLAMA_CPP_VERSION)" = b13085 && \
-          if [ "$BONSAI" != ON ]; then rm /tmp/perf/028-bonsai-swiglu.patch; fi && \
+      ON) grep -qxE 'b13085|b13494' LLAMA_CPP_VERSION && \
+          if [ "$BONSAI" != ON ]; then rm /tmp/perf/028-bonsai-swiglu.patch /tmp/perf-b13494/028-bonsai-swiglu.patch; fi && \
           python3 /tmp/patch-llama-bonsai.py /src --patches /tmp/perf && \
           nvcc -std=c++17 /tmp/bench-links.cu -o /tmp/bench-links ;; \
       OFF) ;; *) exit 2 ;; esac

@@ -92,7 +92,8 @@ class Runtime(unittest.TestCase):
             self.assertIn('ARG ADAPTIVE_GPU=OFF', text)
             self.assertLess(text.index('patches /tmp/perf'), text.index('cmake --build build/'))
             self.assertLess(text.index('patch-ollama-minimal-gpus.py /src'), text.index('patch-adaptive.py /src'))
-            self.assertIn('= b13085', text)
+            self.assertIn("grep -qxE 'b13085|b13494' LLAMA_CPP_VERSION", text)
+            self.assertIn('COPY patches/perf-b13494 /tmp/perf-b13494', text)
 
 class Integration(unittest.TestCase):
     def test_build_matrix_does_not_replace_release_tags(self):

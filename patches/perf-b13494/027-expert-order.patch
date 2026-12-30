@@ -1,0 +1,60 @@
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3239,6 +3239,27 @@
+         st.ids = ids;
+     }
+ 
++    // Issue device hits before host reads. The ranges are disjoint, including
++    // MMQ padding (which only touches the first unused expert after each run).
++    static const bool hits_first = [] {
++        const char * flag = getenv("OLLAMA_EXPERT_HITS_FIRST");
++        return flag && flag[0] == '1' && !flag[1];
++    }();
++    struct host_range { size_t offset, size; };
++    std::vector<host_range> pending;
++    auto upload = [&](size_t offset, size_t size) {
++        if (!lctx->moe_cache || !lctx->moe_cache->upload_experts(src, dst, offset, size)) {
++            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++        }
++    };
++    auto enqueue = [&](size_t offset, size_t size) {
++        if (hits_first && lctx->moe_cache) {
++            pending.push_back({offset, size});
++        } else {
++            upload(offset, size);
++        }
++    };
++
+     // group consecutive experts and copy them together
+     for (int64_t first = 0; first < n_expert; ) {
+         if (!st.used[first]) {
+@@ -3258,8 +3279,8 @@
+                 e++;
+                 continue;
+             }
+-            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
+-                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
++            if (next < e) {
++                enqueue(next*expert_size, (e - next)*expert_size);
+             }
+             e   += n;
+             next = e;
+@@ -3269,13 +3290,16 @@
+         const size_t offset  = next*expert_size;
+         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
+         const size_t size    = (last + 1 - next)*expert_size + padding;
+-        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
+-            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++        if (size > 0) {
++            enqueue(offset, size);
+         }
+ 
+         first = last + 1;
+     }
+ 
++    for (const auto & range : pending) {
++        upload(range.offset, range.size);
++    }
+     if (lctx->moe_cache) {
+         lctx->moe_cache->flush_uploads(backend);
+     }
