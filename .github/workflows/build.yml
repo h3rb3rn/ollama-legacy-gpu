@@ -33,6 +33,10 @@ on:
         description: 'Bisection only: apply the Bonsai layers 001..N (default all)'
         required: false
         default: ''
+      adaptive_gpu:
+        description: 'Adaptive GPU placement + perf experiments (ON/OFF). Default OFF. Supports llama.cpp b13085 and b13494.'
+        required: false
+        default: ''
       retag_version:
         description: 'Only assign the official version tags (no build): Ollama version without the leading v, e.g. 0.40.19. Needs at least one digest below.'
         required: false
@@ -168,6 +172,7 @@ jobs:
             CUDA_ARCHITECTURES=${{ matrix.architectures }}
             CUDA12_VERSION=${{ inputs.cuda12_version || '12.0.1' }}
             BONSAI_MAX_LAYER=${{ inputs.bonsai_max_layer || '999' }}
+            ADAPTIVE_GPU=${{ inputs.adaptive_gpu || 'OFF' }}
             GGML_CUDA_FA=${{ matrix.flash_attention }}
             JOBS=4
           # Every build from the default branch is also tagged with its Ollama version (`<variant>-<version>`, e.g. cuda12-maxwell-0.40.0).
